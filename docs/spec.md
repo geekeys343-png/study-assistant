@@ -1,6 +1,6 @@
 # Study Assistant Skill — Specification (v1)
 
-**Status:** Draft — updated with Design Overview Round 1 fixes
+**Status:** Draft — updated with Design Overview Rounds 1-2 fixes
 **Date:** 2026-05-16
 **Depends on:** Design Overview v1
 
@@ -227,6 +227,45 @@
 - If `active-session.md` exists when Hub loads, it means the previous session was interrupted mid-unit
 - File lives at `Brain/{Subject}/{Course-Professor}/{Chapter}/active-session.md`
 
+### 3.8 unit-index.md
+
+```markdown
+# Unit Index — ch01-introduction
+
+| # | Slug | Title | Headings | Key Terms | Words | Source |
+|---|------|-------|----------|-----------|-------|--------|
+| 01 | 01-what-is-marketing | What is Marketing | Marketing Definition, Evolution of Marketing | marketing, exchange, value proposition | 1240 | lecture-slides.pdf:1-14 |
+| 02 | 02-marketing-mix | The Marketing Mix | The Four Ps, Product Decisions, Pricing | marketing mix, 4Ps, product, price, place, promotion | 1850 | lecture-slides.pdf:15-28 |
+| 03 | 03-market-environment | The Market Environment | Macro Environment, Micro Environment | PESTEL, competitive forces, market structure | 980 | lecture-slides.pdf:29-38 |
+```
+
+**Schema rules:**
+- H1 = `Unit Index — {chapter-slug}`
+- Pipe-separated table with columns: #, Slug, Title, Headings (comma-separated H2/H3), Key Terms (comma-separated), Words (count), Source (file:location)
+- Written by Ingest spoke at decomposition time (alongside unit files)
+- Read by Test spoke for context-bounded question generation (loads this instead of full units for planning)
+- Read by Hub for dashboard summary
+- Immutable after Ingest creates it (unless chapter is re-imported)
+
+### 3.9 brain.lock
+
+```markdown
+# Brain Lock
+
+- **Spoke:** learn
+- **PID:** 12345
+- **Chapter:** ch01-introduction
+- **Timestamp:** 2026-05-16T14:30:00
+```
+
+**Schema rules:**
+- Written by any spoke before performing write operations
+- Read by all spokes before acquiring the lock
+- If lock exists and timestamp < 5 minutes old: refuse to proceed
+- If lock exists and timestamp >= 5 minutes old: treat as stale, overwrite with own lock
+- DELETED on clean spoke exit
+- File lives at `Brain/brain.lock`
+
 ---
 
 ## 4. Spoke Specifications
@@ -311,16 +350,34 @@ Is there an upcoming quiz or exam for this material?
 - Concatenate multi-file output into one working document before decomposition
 - Encoding: UTF-8, LF line endings
 
+**Extraction quality gate (post-conversion, pre-decomposition):**
+- Total extracted text must be > 100 words per source file
+- If PPTX produces < 50 words per slide on average: warn user, offer to abort
+- Failure: reject file, do not create units or progress entries for it
+- This catches image-only PDFs (already rejected) AND image-only PPTX decks
+
 **Decomposition rules:**
 - Split on H2 boundaries in the converted Markdown by default
 - If H2 sections are too large (> 2000 words), split on H3 boundaries within them
 - If no heading structure exists, split every ~1500 words at paragraph boundaries
 - Each unit file includes source attribution (file name, approximate location)
 - Zero-pad unit numbers: `01-`, `02-`, etc.
+- After decomposition: generate `unit-index.md` with slug, title, headings, key terms, word count, source ref
+
+**Transactional staging:**
+All ingest writes go to `Brain/{path}/.importing/` first:
+1. Convert → write units to `.importing/units/`
+2. Generate `unit-index.md` → write to `.importing/`
+3. Validate all limits (unit count, unit sizes, extraction quality)
+4. If all pass: promote `.importing/` contents to final locations
+5. If chapter path already exists and user confirmed overwrite: back up to `.backup-{date}/` first
+6. Update `registry.md` as final step (makes the chapter visible to Hub)
+7. If interrupted: `.importing/` is ignored by Hub; cleaned up on next ingest attempt
 
 **Completion criteria:**
 - All source files copied to `source/`
 - All unit files written to `units/`
+- `unit-index.md` written with all unit metadata
 - `progress.md` created with all units listed as `pending`
 - `registry.md` updated (or created if first chapter)
 - User shown unit roadmap with count and estimated study time
@@ -401,7 +458,7 @@ The Test spoke MUST NOT load all unit files simultaneously. Instead:
 5. Unload unit content after generating its questions before loading the next
 
 **Test generation rules — Pass 1:**
-- Question count: 3-5 questions per unit, proportional to unit length
+- Question count: minimum 2 per unit, scaled by word count from `unit-index.md`. No arbitrary total cap.
 - Format distribution: ~40% multiple choice, ~30% short answer, ~20% scenario/application, ~10% true/false
 - Coverage: every unit must have at least 2 questions
 - Difficulty: mix of recall (40%), application (40%), analysis (20%)
@@ -443,14 +500,21 @@ Spokes communicate ONLY through:
 - Brain file system (read/write Markdown files)
 - Hub routing (Hub passes context to spoke on entry)
 
-### 5.2 File Locking
+### 5.2 Advisory Locking and Atomic Writes
 
-v1 has no file locking mechanism. This is acceptable because:
-- Single-user system
-- Only one spoke runs at a time (Hub routes sequentially)
-- No concurrent writes to the same file
+**brain.lock:** Before any write operation, a spoke must:
+1. Check for `Brain/brain.lock`
+2. If exists and < 5 minutes old → refuse with "Another study session is active for [chapter]"
+3. If exists and >= 5 minutes old → treat as stale, overwrite
+4. If absent → create lock with own spoke name, PID, timestamp, chapter
+5. On clean exit → delete lock
 
-If a file is found in an unexpected state (e.g., missing required sections), the spoke should:
+**Atomic writes:** All state file updates (progress.md, registry.md, goals.md, active-session.md) use temp-file-then-rename:
+1. Write new content to `{filename}.tmp`
+2. Rename `{filename}.tmp` to `{filename}`
+3. This is atomic on POSIX; best-effort on Windows (v1 accepts the small Windows race window)
+
+**Corrupt state recovery:** If a file is found in an unexpected state (e.g., missing required sections), the spoke should:
 1. Report the issue to the user
 2. Offer to repair the file (re-create missing sections with defaults)
 3. NOT silently continue with corrupt state
@@ -517,7 +581,12 @@ Each criterion has a unique ID for traceability.
 | AC-22 | Ingest warns on duplicate chapter path and requires confirmation | Duplicate detection test |
 | AC-23 | Hub handles empty Brain state gracefully (first-time user) | Empty state test |
 | AC-24 | Test spoke generates questions without loading all units simultaneously | Context-bounded test |
-| AC-25 | All file schemas match the contracts defined in §3 | Schema compliance test |
+| AC-25 | Advisory lock prevents concurrent spoke writes | Lock test |
+| AC-26 | Interrupted ingest leaves .importing/ dir, Hub ignores it, next ingest cleans up | Transactional ingest test |
+| AC-27 | Ingest creates unit-index.md with correct metadata for all units | Unit index test |
+| AC-28 | Image-only PPTX rejected by extraction quality gate | Quality gate test |
+| AC-29 | All state writes use atomic temp-file-rename pattern | Atomic write test |
+| AC-30 | All file schemas match the contracts defined in §3 | Schema compliance test |
 
 ---
 
