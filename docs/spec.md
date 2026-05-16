@@ -1,6 +1,6 @@
 # Study Assistant Skill — Specification (v1)
 
-**Status:** Draft — pending adversarial review
+**Status:** Draft — updated with Design Overview Round 1 fixes
 **Date:** 2026-05-16
 **Depends on:** Design Overview v1
 
@@ -27,6 +27,9 @@
 | **Session** | A single continuous interaction with the Learn or Test spoke. |
 | **Registry** | `registry.md` — master index of all subjects, courses, and chapters in the Brain. |
 | **Progress** | `progress.md` — per-chapter tracking file listing unit status and scores. |
+| **Active Session** | `active-session.md` — mid-unit checkpoint state for resume. Deleted on clean session end. |
+| **Goal-bound mode** | Study mode tied to a specific quiz/exam with deadline tracking. |
+| **Unguided mode** | Study mode without a deadline. Same learning mechanics, no cross-chapter aggregation. |
 
 ---
 
@@ -200,6 +203,30 @@
 - Final assessment: adjusted score, remaining weak areas, recommendation
 - Written by Test spoke. Read by Hub and Learn spoke (to inform future review priorities).
 
+### 3.7 active-session.md
+
+```markdown
+# Active Session — ch01-introduction
+
+- **Unit:** 02-marketing-mix
+- **Phase:** checkpoint
+- **Checkpoint index:** 2 of 4
+- **Attempts on current question:** 1
+- **Questions answered:** [1: correct, 2: pending]
+- **Flagged so far:** 4Ps definition
+- **Timestamp:** 2026-05-16T14:30:00
+```
+
+**Schema rules:**
+- H1 = `Active Session — {chapter-slug}`
+- Required fields: Unit (slug), Phase (explain | checkpoint | evaluate), Checkpoint index, Timestamp
+- Phase enum: `explain` | `checkpoint` | `evaluate`
+- Written by Learn spoke on every phase transition (not just session end)
+- Read by Hub (to detect interrupted sessions) and Learn spoke (to resume)
+- **Lifecycle:** Created when Learn spoke starts a unit. Updated on each phase transition. DELETED when: (a) unit completes successfully, (b) user explicitly says "start over" or "skip", (c) session ends at a clean unit boundary
+- If `active-session.md` exists when Hub loads, it means the previous session was interrupted mid-unit
+- File lives at `Brain/{Subject}/{Course-Professor}/{Chapter}/active-session.md`
+
 ---
 
 ## 4. Spoke Specifications
@@ -213,8 +240,9 @@
 | State | Hub Action |
 |-------|-----------|
 | Brain empty (no registry.md) | Welcome message + prompt: "Drop your study files to get started" |
+| Active session exists (active-session.md) | Prioritize: "You were mid-unit on [X]. Resume?" |
 | Has active goals | Show goals sorted by deadline, progress per goal, quick actions |
-| No active goals but has chapters | Show chapters, suggest creating a goal |
+| No active goals but has chapters (unguided) | Show chapters with progress, suggest creating a goal |
 | User says "study [chapter]" | Route to Learn spoke with chapter context |
 | User says "test [chapter]" | Route to Test spoke with chapter context |
 | User drops files | Route to Ingest spoke |
@@ -244,9 +272,12 @@ What would you like to do?
 **Entry:** Hub routes after file detection or user explicitly requests ingestion.
 
 **Input validation:**
-- Accepted: `.pdf`, `.pptx` files
+- Accepted: `.pdf`, `.pptx` files (text-extractable only)
 - Rejected: all other formats (inform user of accepted formats)
-- Maximum: No hard limit, but warn if total file size > 50MB (likely to produce very large unit sets)
+- Rejected: encrypted PDFs ("decrypt before ingesting"), scanned/image-only PDFs ("text-extractable PDFs only")
+- Hard limits: max 10 files per ingest, max 200 pages/slides per file
+- Duplicate detection: if chapter path already exists in Brain, warn and require explicit overwrite confirmation
+- If decomposition would produce > 30 units: reject with "split source into smaller chapters"
 
 **Classification prompt:**
 
@@ -264,6 +295,13 @@ What chapter or topic?
 ```
 
 If files have obvious naming patterns (e.g., `MKT301_Ch1_Slides.pdf`), propose classification and ask for confirmation instead of open prompting.
+
+**Goal prompt (after classification):**
+```
+Is there an upcoming quiz or exam for this material?
+> [yes → prompt for goal name, date, chapters → create goals.md]
+> [no → proceed in unguided mode, no goals.md created]
+```
 
 **Conversion rules:**
 - Preserve heading hierarchy from source
@@ -292,10 +330,18 @@ If files have obvious naming patterns (e.g., `MKT301_Ch1_Slides.pdf`), propose c
 **Entry:** Hub routes with chapter context, or user directly requests study session.
 
 **Session initialization:**
-1. Read `progress.md` for the chapter
-2. Find first unit with status `pending` or `needs-review`
-3. If `needs-review`: acknowledge the flagged concepts, offer quick review before continuing
-4. Read the unit file
+1. Check for `active-session.md` in the chapter directory
+2. If active session exists: load the interrupted unit and checkpoint state, offer to resume at exact position
+3. If no active session: read `progress.md`, find first unit with status `pending` or `needs-review`
+4. If `needs-review`: acknowledge the flagged concepts, offer quick review before continuing
+5. Read the unit file
+
+**Active session management:**
+- On entering a unit: create `active-session.md` with phase=explain, checkpoint_index=0
+- On each phase transition: update `active-session.md`
+- On unit completion (clean boundary): DELETE `active-session.md`
+- On user saying "stop for today" at a unit boundary: DELETE `active-session.md` (clean exit)
+- On user saying "stop for today" mid-unit: KEEP `active-session.md` (interrupted exit)
 
 **Teaching cycle (per unit):**
 
@@ -345,6 +391,14 @@ If the source material is ambiguous, flag it to the user rather than interpretin
 **Pre-conditions:**
 - At least 3 units must be `complete` or `needs-review` (testing 1-2 units is a checkpoint, not a test)
 - If pre-condition not met: inform user and suggest continuing with Learn spoke
+
+**Context-bounded test generation:**
+The Test spoke MUST NOT load all unit files simultaneously. Instead:
+1. Read `progress.md` for unit titles, statuses, and flagged concepts (the chapter index)
+2. For each unit, read only the Key Terms section and H2/H3 headings (not full content)
+3. Generate a question plan from the index
+4. For questions requiring detailed source verification, load the specific unit on demand
+5. Unload unit content after generating its questions before loading the next
 
 **Test generation rules — Pass 1:**
 - Question count: 3-5 questions per unit, proportional to unit length
@@ -412,7 +466,13 @@ If a file is found in an unexpected state (e.g., missing required sections), the
 | All units complete, user asks to study | Learn | Suggest Test spoke, or offer to re-study flagged units |
 | Test attempted with < 3 units complete | Test | Inform user, redirect to Learn spoke |
 | registry.md corrupt | Hub | Offer to rebuild from Brain directory scan |
-| goals.md missing | Hub | Proceed without goals; offer to create one |
+| goals.md missing | Hub | Proceed in unguided mode; offer to create a goal |
+| active-session.md stale (> 24h old) | Learn | Ask user: "resume interrupted session or start fresh?" |
+| active-session.md references deleted unit | Learn | Delete active-session.md, start from progress.md |
+| Encrypted PDF | Ingest | Reject: "Please decrypt this PDF before ingesting" |
+| Image-only/scanned PDF | Ingest | Reject: "Text-extractable PDFs only — this appears to be scanned" |
+| Chapter path already exists | Ingest | Warn + require explicit overwrite confirmation |
+| Decomposition produces > 30 units | Ingest | Reject: "Too large — split source into smaller chapters" |
 
 ---
 
@@ -447,12 +507,17 @@ Each criterion has a unique ID for traceability.
 | AC-12 | Test spoke generates proportional mixed-format questions covering all units | Test generation test |
 | AC-13 | Test spoke triggers Pass 2 when overall < 80% or any unit < 70% | Test threshold test |
 | AC-14 | Test spoke writes complete test results file with per-question breakdown | Test output test |
-| AC-15 | Session resume: user can close and re-open, landing at exact last position | Resume integration test |
-| AC-16 | Goal lifecycle: user can create, progress, and close a goal | Goal lifecycle test |
-| AC-17 | Multiple chapters can coexist in Brain without interference | Isolation test |
-| AC-18 | Ingest rejects non-PDF/PPTX files with clear error message | Input validation test |
-| AC-19 | Hub handles empty Brain state gracefully (first-time user) | Empty state test |
-| AC-20 | All file schemas match the contracts defined in §3 | Schema compliance test |
+| AC-15 | Mid-unit resume: closing mid-checkpoint and re-opening lands at exact question | Active session resume test |
+| AC-16 | Clean-boundary resume: closing between units and re-opening lands at next unit | Clean resume test |
+| AC-17 | Goal lifecycle: user can create, progress, and close a goal | Goal lifecycle test |
+| AC-18 | Unguided mode: studying without a goal works end-to-end | Unguided flow test |
+| AC-19 | Multiple chapters can coexist in Brain without interference | Isolation test |
+| AC-20 | Ingest rejects non-PDF/PPTX files with clear error message | Input validation test |
+| AC-21 | Ingest rejects encrypted and scanned PDFs with specific messages | Input validation test |
+| AC-22 | Ingest warns on duplicate chapter path and requires confirmation | Duplicate detection test |
+| AC-23 | Hub handles empty Brain state gracefully (first-time user) | Empty state test |
+| AC-24 | Test spoke generates questions without loading all units simultaneously | Context-bounded test |
+| AC-25 | All file schemas match the contracts defined in §3 | Schema compliance test |
 
 ---
 
