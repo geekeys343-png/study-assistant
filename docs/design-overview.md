@@ -1,6 +1,6 @@
 # Study Assistant Skill — Design Overview (v1)
 
-**Status:** Draft — Round 1 integrated
+**Status:** Draft — Rounds 1-2 integrated
 **Date:** 2026-05-16
 **Source:** Brainstorming session 2026-05-14-001
 
@@ -69,10 +69,37 @@ All state lives in files within the Brain directory:
 |------|---------|-----------|---------|
 | `registry.md` | Index of all subjects, courses, chapters | Hub, Ingest | Hub |
 | `progress.md` | Per-chapter unit completion, scores, timestamps | Learn, Test | Hub, Learn, Test |
+| `unit-index.md` | Unit manifest: slug, title, headings, key terms, word count | Ingest | Hub, Test |
 | `active-session.md` | Mid-unit checkpoint state for resume | Learn | Hub, Learn |
+| `brain.lock` | Per-Brain advisory lock file (PID + timestamp) | All spokes | All spokes |
 | `sessions/session-{date}.md` | What happened in each completed study session | Learn | Hub |
 | `units/*.md` | Converted learning units (one per file, max 50KB) | Ingest | Learn, Test |
 | `tests/test-{date}.md` | Assessment results with per-question breakdown | Test | Hub, Learn |
+
+### 3.4 Advisory Locking
+
+Since Claude Code sessions are single-threaded but the user could open two sessions:
+
+- Before any write operation, a spoke writes `brain.lock` containing: `{ spoke, pid, timestamp, chapter }`
+- If `brain.lock` exists and is < 5 minutes old: refuse to proceed, inform user "Another study session is active"
+- If `brain.lock` exists but is > 5 minutes old: treat as stale, claim the lock
+- On clean spoke exit: delete `brain.lock`
+- All state file writes use temp-file-then-rename (atomic on POSIX; best-effort on Windows via `fs.rename`)
+
+This is advisory — not bulletproof — but sufficient for single-user v1.
+
+### 3.5 Transactional Ingest
+
+Ingest writes to a staging directory (`Brain/{path}/.importing/`) during conversion:
+1. Convert files → write units to `.importing/units/`
+2. Validate: all units < 50KB, count < 30, extraction quality passes
+3. Write `unit-index.md` to `.importing/`
+4. Write `progress.md` to `.importing/`
+5. If all validations pass: rename `.importing/` contents to final locations
+6. Update `registry.md` as last step
+7. If interrupted: `.importing/` is ignored by Hub and can be cleaned up on next ingest
+
+If the chapter path already exists and user confirms overwrite: back up existing to `.backup-{date}/` before promoting new import.
 
 ---
 
@@ -81,10 +108,12 @@ All state lives in files within the Brain directory:
 ```
 Brain/
 ├── registry.md                          # Master index of all tracked material
+├── brain.lock                           # Advisory lock (PID + timestamp, deleted on clean exit)
 ├── {Subject}/
 │   ├── {Course-Professor}/
 │   │   ├── {Chapter}/
 │   │   │   ├── progress.md              # Unit completion status for this chapter
+│   │   │   ├── unit-index.md            # Unit manifest (titles, headings, key terms, word counts)
 │   │   │   ├── source/                  # Original uploaded files (preserved)
 │   │   │   │   ├── lecture-slides.pdf
 │   │   │   │   └── chapter-notes.pptx
@@ -153,8 +182,17 @@ Brain/
    - Copy source files to `source/` directory
 5. **Present roadmap:** Show the user the unit list with estimated study time.
 
+**Extraction quality gate:**
+After conversion, before decomposition, validate:
+- Extracted text must be > 100 words per source file (rejects image-only PDFs AND image-only PPTX)
+- If a PPTX produces < 50 words per slide on average, warn: "This deck appears to be mostly images. Text-only extraction may be incomplete."
+- If extraction fails quality gate: reject the file, do not create units or progress entries
+
+**Unit index generation:**
+After decomposition, write `unit-index.md` containing per-unit: slug, title, H2/H3 headings list, key terms (extracted from content), word count, source file reference. This index is consumed by Test spoke for context-bounded question generation.
+
 **v1 constraints:**
-- No OCR, no image extraction (text-only from PDFs)
+- No OCR, no image extraction (text-only from PDFs and PPTX)
 - No multi-file synthesis (each file processed independently)
 - No smart reorganization (preserve source structure, just clean it up)
 - Basic decomposition by document sections/headings (not cognitive-load-based)
@@ -198,11 +236,11 @@ Brain/
 **Trigger:** User selects "Take a test" from Hub, or all units marked complete.
 
 **Flow:**
-1. **Load chapter index:** Read `progress.md` for unit titles, statuses, and flagged concepts. Read unit files one at a time to extract key terms and section headers (not full content). Build a question plan from the index.
+1. **Load chapter index:** Read `unit-index.md` (written by Ingest) for unit titles, headings, key terms, and word counts. Read `progress.md` for statuses and flagged concepts. Build a question plan from the index without loading full unit content.
 2. **Generate test — Pass 1 (Dress Rehearsal):**
-   - Cover all units proportionally
+   - Cover all units: minimum 2 questions per unit, scaled by unit word count
+   - Total questions: 2 per unit minimum (e.g., 30 units = 60 questions). No arbitrary cap.
    - Mixed format: multiple choice, short answer, scenario-based, true/false
-   - 15-25 questions depending on chapter size
    - Timed feel (suggest time target, don't enforce)
 3. **Score and review:**
    - Present score as percentage and per-unit breakdown
@@ -349,6 +387,9 @@ When the user returns and says `/study`:
 | Checkpoint questions too easy/repetitive | MEDIUM | Mix formats; use source material for distractors |
 | Brain folder structure gets messy over time | LOW | Strict naming conventions; registry.md as index |
 | Mid-unit session loss | MEDIUM | `active-session.md` persists checkpoint state; cleaned on completion |
+| Concurrent sessions corrupt state | HIGH | Advisory `brain.lock` + atomic temp-file-rename writes |
+| Ingest interrupted mid-conversion | HIGH | Transactional staging (`.importing/` dir) with atomic promotion |
+| Image-only PPTX produces empty content | MEDIUM | Extraction quality gate: min 100 words per file, warn on sparse slides |
 | User abandons setup before reaching learning | HIGH | 2-minute setup rule (Design Principle #3) |
 | Unbounded file input | MEDIUM | Hard limits: 10 files, 200 pages, 30 units; exceeded = reject with suggestion |
 | Explanations diverge from professor's framing | MEDIUM | Stick to source material terminology exclusively |
