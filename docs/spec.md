@@ -1,6 +1,6 @@
 # Study Assistant Skill — Specification (v1)
 
-**Status:** Draft — updated with Design Overview Rounds 1-2 fixes
+**Status:** Hardening — Spec R1 integrated
 **Date:** 2026-05-16
 **Depends on:** Design Overview v1
 
@@ -82,8 +82,9 @@
 **Schema rules:**
 - H1 = `Progress — {chapter-slug}`
 - Checkbox list: `[x]` or `[ ]` + unit slug + status enum + date + optional score or flags
-- Status enum: `pending` | `in-progress` | `complete` | `needs-review`
+- Status enum: `pending` | `in-progress` | `complete` | `needs-review` | `error`
 - `needs-review` MUST include `flagged:` with specific concept(s)
+- `error` MUST include `reason:` (e.g., "unit file missing"). Error units are skipped by Learn, excluded from Test, and not counted in progress summaries. Recovery: user can fix the issue and Learn spoke resets to `pending`.
 - Summary section: computed counts (Hub/Learn recalculate on read — these are convenience, not authoritative)
 - Tests section: dated entries with pass scores
 
@@ -212,14 +213,20 @@
 - **Phase:** checkpoint
 - **Checkpoint index:** 2 of 4
 - **Attempts on current question:** 1
-- **Questions answered:** [1: correct, 2: pending]
 - **Flagged so far:** 4Ps definition
 - **Timestamp:** 2026-05-16T14:30:00
+
+## Checkpoint Questions
+1. [MC] What are the four components of the marketing mix? | A) Product, Price, Place, Promotion | B) Product, Price, Place, People | C) Product, Pricing, Positioning, Promotion | D) Product, Price, Platform, Promotion | **Answer: A** | **Status: correct**
+2. [SA] Define "product" in marketing terms. | **Answer: A good, service, or idea offered to satisfy needs** | **Status: pending**
+3. [TF] Place refers only to physical store locations. | **Answer: False** | **Status: unanswered**
+4. [MC] Which P covers advertising and sales? | A) Product | B) Price | C) Promotion | D) Place | **Answer: C** | **Status: unanswered**
 ```
 
 **Schema rules:**
 - H1 = `Active Session — {chapter-slug}`
 - Required fields: Unit (slug), Phase (explain | checkpoint | evaluate), Checkpoint index, Timestamp
+- **Checkpoint Questions section:** persists the full generated question set with format tag, question text, answer options (if MC), expected answer, and per-question status (correct | incorrect | pending | unanswered). This enables deterministic resume at the exact question.
 - Phase enum: `explain` | `checkpoint` | `evaluate`
 - Written by Learn spoke on every phase transition (not just session end)
 - Read by Hub (to detect interrupted sessions) and Learn spoke (to resume)
@@ -503,11 +510,14 @@ Spokes communicate ONLY through:
 ### 5.2 Advisory Locking and Atomic Writes
 
 **brain.lock:** Before any write operation, a spoke must:
-1. Check for `Brain/brain.lock`
-2. If exists and < 5 minutes old → refuse with "Another study session is active for [chapter]"
-3. If exists and >= 5 minutes old → treat as stale, overwrite
-4. If absent → create lock with own spoke name, PID, timestamp, chapter
-5. On clean exit → delete lock
+1. Attempt atomic exclusive-create of `Brain/brain.lock` (use `fs.writeFile` with `wx` flag — fails if file exists)
+2. If create succeeds → lock acquired, proceed with writes
+3. If create fails (file exists) → read lock, check timestamp:
+   a. If < 5 minutes old → refuse with "Another study session is active for [chapter]"
+   b. If >= 5 minutes old → treat as stale, delete and re-acquire (exclusive-create again)
+   c. If re-acquire also fails → refuse (another session just claimed it)
+4. Before deleting lock on clean exit → verify owner matches (check PID field)
+5. On clean exit → delete lock only if owned by this session
 
 **Atomic writes:** All state file updates (progress.md, registry.md, goals.md, active-session.md) use temp-file-then-rename:
 1. Write new content to `{filename}.tmp`
@@ -537,6 +547,14 @@ Spokes communicate ONLY through:
 | Image-only/scanned PDF | Ingest | Reject: "Text-extractable PDFs only — this appears to be scanned" |
 | Chapter path already exists | Ingest | Warn + require explicit overwrite confirmation |
 | Decomposition produces > 30 units | Ingest | Reject: "Too large — split source into smaller chapters" |
+| unit-index.md missing | Test | Abort: "Chapter index missing — re-run Ingest to regenerate" |
+| unit-index.md corrupt | Test | Abort: report specific parse error, suggest re-ingest |
+| Lock acquisition fails (fresh lock) | All | Refuse all writes: "Another session is active. Close it first." |
+| Lock acquisition fails (stale + re-acquire race) | All | Refuse: "Lock contention — try again in a moment" |
+| Atomic write fails (rename) | All | Report error, leave .tmp file for manual recovery |
+| .importing/ exists on ingest start | Ingest | Previous ingest was interrupted. Clean up .importing/ and proceed. |
+| .backup-{date}/ creation fails | Ingest | Abort overwrite: "Cannot back up existing chapter. Check disk space." |
+| Disk/permission error on any write | All | Report specific error, do not retry, release lock |
 
 ---
 

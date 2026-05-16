@@ -1,6 +1,6 @@
 # Study Assistant Skill — Implementation Plan (v1)
 
-**Status:** Draft — updated with Design Overview Round 1 fixes
+**Status:** Hardening — Spec R1 + Plan R1 integrated
 **Date:** 2026-05-16
 **Depends on:** Design Overview v1, Spec v1
 
@@ -150,7 +150,9 @@ study-assistant/
 - Append: add entry → parse → verify count
 - Update: modify status → parse → verify change
 - Active session lifecycle: create → update phase → delete on completion
-- Malformed input: missing sections → graceful handling (return partial, flag issues)
+- Active session with persisted questions: create with question set → parse → verify questions recoverable
+- Malformed input: missing sections → return `{ data, errors: [{ field, message }] }` (structured validation, not silent partial)
+- Malformed progress.md → parser returns errors array, Learn/Hub can show repair prompt
 
 **Acceptance:** All parser tests pass. Maps to AC-03, AC-04, AC-17, AC-25.
 
@@ -240,8 +242,10 @@ study-assistant/
 - Interrupted ingest → .importing/ left behind, Hub ignores it
 - Overwrite existing chapter → backup created before promotion
 - unit-index.md → created with correct metadata
+- **Multi-file atomic failure:** ingest 2 files where file 1 succeeds and file 2 fails → assert: no units promoted, no registry update, no progress.md, .importing/ left for cleanup
+- **Retry after failure:** user confirms retry without failed file → succeeds with file 1 only
 
-**Acceptance:** All ingest tests pass. Maps to AC-01 through AC-04, AC-20 through AC-22, AC-26 through AC-28.
+**Acceptance:** All ingest tests pass. Maps to AC-01 through AC-04, AC-20 through AC-22, AC-26 through AC-28, AC-30.
 
 **Dependencies:** Tasks 2, 3, 4.
 
@@ -267,6 +271,10 @@ study-assistant/
    - "new goal" → prompt and write goals.md
    - Number selection from menu → route accordingly
 7. Pass context to spoke (chapter path, goal context, active session if any)
+8. **Goal management flow:**
+   - "new goal" → prompt for name, date, chapters → write goals.md
+   - "manage goals" → show active goals → user can update status (active → completed/closed)
+   - Goal progress display: read progress.md and test results for each chapter in the goal, show aggregate
 
 **Tests (hub.test.js):**
 - Empty Brain → shows welcome message
@@ -275,8 +283,10 @@ study-assistant/
 - Brain with active goals → shows sorted by deadline
 - Correct spoke routing for each user intent
 - Registry with multiple subjects → all displayed
+- **Goal lifecycle:** create → display progress from test/progress files → close → verify status change
+- Lock contention: Hub refuses goal writes when lock held by another session
 
-**Acceptance:** All hub tests pass. Maps to AC-05, AC-06, AC-15, AC-16, AC-18, AC-23.
+**Acceptance:** All hub tests pass. Maps to AC-05, AC-06, AC-15, AC-16, AC-17, AC-18, AC-23, AC-25.
 
 **Dependencies:** Tasks 2, 3, 5 (needs real Brain data from Ingest to test against).
 
@@ -287,17 +297,18 @@ study-assistant/
 **Goal:** Interactive teaching with checkpoint questions and progress tracking.
 
 **Skill behavior:**
-1. Receive chapter context from Hub (including active session if any)
-2. Check for `active-session.md` — if exists, offer to resume at exact checkpoint
-3. If resuming: load unit, restore checkpoint index and state
-4. If starting fresh: read progress.md → find next pending/needs-review unit → read unit file
-5. Create `active-session.md` on entering a unit
+1. **Acquire brain.lock** via lib/brain.js (refuse if another session is active)
+2. Receive chapter context from Hub (including active session if any)
+3. Check for `active-session.md` — if exists, offer to resume at exact checkpoint (with persisted questions)
+4. If resuming: load unit, restore checkpoint state and question set
+5. If starting fresh: read progress.md → find next pending/needs-review unit → read unit file
+6. Create `active-session.md` on entering a unit (including generated questions)
 6. Execute teaching cycle (Spec §4.3):
    - Phase 1: Explain (source-faithful summary) — update active-session phase=explain
    - Phase 2: Checkpoint (2-4 mixed-format questions) — update active-session on each question
    - Phase 3: Evaluate (correct/retry/explain pattern) — update active-session with attempts
    - Phase 4: Unit wrap (update progress, ask continue/stop) — DELETE active-session.md
-7. At session end: write session log, delete active-session.md if at clean boundary
+7. At session end: write session log, delete active-session.md if at clean boundary, **release brain.lock**
 
 **Tests (learn.test.js):**
 - Loads correct next unit from progress.md
@@ -320,9 +331,10 @@ study-assistant/
 **Goal:** Comprehensive assessment with two-pass scoring.
 
 **Skill behavior:**
-1. Receive chapter context from Hub
-2. Check pre-condition: at least 3 units complete or needs-review
-3. Read `unit-index.md` (sole planning source — titles, headings, key terms, word counts)
+1. **Acquire brain.lock** via lib/brain.js (refuse if another session is active)
+2. Receive chapter context from Hub
+3. Check pre-condition: at least 3 units complete or needs-review
+4. Read `unit-index.md` (sole planning source — titles, headings, key terms, word counts)
 4. Read `progress.md` for statuses and flagged concepts only (not for content planning)
 5. For each unit's questions: load that unit on demand, generate questions, release
 6. Generate Pass 1 questions (Spec §4.4 rules) — context-bounded
@@ -332,6 +344,7 @@ study-assistant/
 10. Write test results file
 11. Update progress.md with test results
 12. Provide recommendation
+13. **Release brain.lock**
 
 **Tests (test-spoke.test.js):**
 - Pre-condition: rejects test with < 3 qualifying units
