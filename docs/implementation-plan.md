@@ -1,6 +1,6 @@
 # Study Assistant Skill — Implementation Plan (v1)
 
-**Status:** Draft — pending adversarial review
+**Status:** Draft — updated with Design Overview Round 1 fixes
 **Date:** 2026-05-16
 **Depends on:** Design Overview v1, Spec v1
 
@@ -74,7 +74,7 @@ study-assistant/
    - `mammoth` or `officegen` — PPTX text extraction (evaluate which handles PPTX better)
    - `vitest` — test runner
 3. Create empty SKILL.md templates for hub and all spokes
-4. Create template files for registry.md, progress.md, goals.md
+4. Create template files for registry.md, progress.md, goals.md, active-session.md
 5. Verify: `npm install` succeeds, `npm test` runs (0 tests, 0 failures)
 
 **Acceptance:** Directory structure matches §2. `npm test` executes.
@@ -125,13 +125,20 @@ study-assistant/
 - `createGoal(content, goal)` → updated Markdown string
 - `updateGoalStatus(content, goalName, status)` → updated Markdown string
 
+**active-session.js:**
+- `parseActiveSession(content)` → `{ chapter, unit, phase, checkpointIndex, attempts, questionsAnswered, flagged, timestamp }`
+- `createActiveSession(chapter, unit, phase)` → Markdown string
+- `updateActiveSession(content, updates)` → updated Markdown string
+- Phase enum: `explain` | `checkpoint` | `evaluate`
+
 **Tests:**
-- Round-trip: create → parse → verify fields
+- Round-trip: create → parse → verify fields for all file types
 - Append: add entry → parse → verify count
 - Update: modify status → parse → verify change
+- Active session lifecycle: create → update phase → delete on completion
 - Malformed input: missing sections → graceful handling (return partial, flag issues)
 
-**Acceptance:** All parser tests pass. Maps to AC-03, AC-04, AC-16, AC-20.
+**Acceptance:** All parser tests pass. Maps to AC-03, AC-04, AC-17, AC-25.
 
 ---
 
@@ -142,8 +149,9 @@ study-assistant/
 **Functions:**
 - `convertPdf(filePath)` → `{ markdown, metadata: { pages, title } }`
 - `convertPptx(filePath)` → `{ markdown, metadata: { slides, title } }`
-- `convertFile(filePath)` → dispatches to correct converter based on extension
-- `decompose(markdown, options)` → `[{ slug, title, content, sourceRef }]`
+- `convertFile(filePath)` → dispatches to correct converter based on extension; rejects unsupported types
+- `validatePdf(filePath)` → checks: encrypted? scanned/image-only? page count within limit?
+- `decompose(markdown, options)` → `[{ slug, title, content, sourceRef }]`; rejects if > 30 units or any unit > 50KB
 
 **Conversion rules (from Spec §4.2):**
 - Preserve heading hierarchy
@@ -165,8 +173,13 @@ study-assistant/
 - Decomposition handles no-heading documents
 - Large section splitting triggers at 2000-word threshold
 - Unsupported file types rejected with clear error
+- Encrypted PDF detected and rejected with message
+- Scanned/image-only PDF detected (no extractable text) and rejected
+- Page count > 200 rejected
+- Decomposition producing > 30 units rejected
+- Unit > 50KB triggers further splitting
 
-**Acceptance:** All converter tests pass. Maps to AC-01, AC-02, AC-18.
+**Acceptance:** All converter tests pass. Maps to AC-01, AC-02, AC-20, AC-21.
 
 **Dependencies:** Task 1 (package.json with pdf-parse and PPTX library).
 
@@ -178,16 +191,17 @@ study-assistant/
 
 **Skill behavior:**
 1. Accept file paths from Hub context or user input
-2. Validate file types (.pdf, .pptx only)
-3. Prompt for classification (subject, course, chapter) — propose from filename if possible
-4. Run file conversion via lib/file-converter.js
-5. Run decomposition
-6. Write unit files to `Brain/{path}/units/`
-7. Copy source files to `Brain/{path}/source/`
-8. Create `progress.md` via lib/progress.js
-9. Update `registry.md` via lib/registry.js
-10. Optionally create `goals.md` if user provides exam/quiz details
-11. Display unit roadmap
+2. Validate file types (.pdf, .pptx only), reject encrypted/scanned, enforce hard limits (10 files, 200 pages)
+3. Check for duplicate chapter path — if exists, require explicit overwrite confirmation
+4. Prompt for classification (subject, course, chapter) — propose from filename if possible
+5. Run file conversion via lib/file-converter.js (one file at a time, write between files)
+6. Run decomposition (reject if > 30 units)
+7. Write unit files to `Brain/{path}/units/`
+8. Copy source files to `Brain/{path}/source/`
+9. Create `progress.md` via lib/progress.js
+10. Update `registry.md` via lib/registry.js
+11. Prompt: "Is there an upcoming quiz or exam?" → if yes, create `goals.md`; if no, proceed in unguided mode
+12. Display unit roadmap
 
 **Tests (ingest.test.js):**
 - Ingest a test PDF → verify unit files created
@@ -196,9 +210,12 @@ study-assistant/
 - Verify registry.md updated
 - Verify source files copied
 - Reject .docx with error message
+- Reject encrypted PDF with specific message
+- Duplicate chapter path → warning and overwrite flow
 - Ingest with goal → verify goals.md created
+- Ingest without goal → verify no goals.md, system works in unguided mode
 
-**Acceptance:** All ingest tests pass. Maps to AC-01 through AC-04, AC-18.
+**Acceptance:** All ingest tests pass. Maps to AC-01 through AC-04, AC-18, AC-20 through AC-22.
 
 **Dependencies:** Tasks 2, 3, 4.
 
@@ -210,25 +227,30 @@ study-assistant/
 
 **Skill behavior:**
 1. Check if Brain directory exists. If not: welcome message + "Drop files to start"
-2. Read registry.md via lib/registry.js
-3. Scan for goals.md files across all courses
-4. Build dashboard display (format from Spec §4.1)
-5. Parse user intent:
+2. Scan for `active-session.md` files across all chapters — if found, prioritize interrupted session
+3. Read registry.md via lib/registry.js
+4. Scan for goals.md files across all courses
+5. Build dashboard display:
+   - If active session exists: "You were mid-unit on [X]. Resume?"
+   - If goals exist: show sorted by deadline, progress per goal
+   - If no goals (unguided mode): show chapters with progress
+6. Parse user intent:
    - File paths mentioned → route to Ingest
    - "study [chapter]" → route to Learn
    - "test [chapter]" → route to Test
    - "new goal" → prompt and write goals.md
    - Number selection from menu → route accordingly
-6. Pass context to spoke (chapter path, goal context)
+7. Pass context to spoke (chapter path, goal context, active session if any)
 
 **Tests (hub.test.js):**
 - Empty Brain → shows welcome message
-- Brain with chapters but no goals → shows chapters, suggests goals
+- Brain with active session → prioritizes interrupted session resume
+- Brain with chapters but no goals (unguided) → shows chapters with progress
 - Brain with active goals → shows sorted by deadline
 - Correct spoke routing for each user intent
 - Registry with multiple subjects → all displayed
 
-**Acceptance:** All hub tests pass. Maps to AC-05, AC-06, AC-15, AC-16, AC-19.
+**Acceptance:** All hub tests pass. Maps to AC-05, AC-06, AC-15, AC-16, AC-18, AC-23.
 
 **Dependencies:** Tasks 2, 3, 5 (needs real Brain data from Ingest to test against).
 
@@ -239,25 +261,29 @@ study-assistant/
 **Goal:** Interactive teaching with checkpoint questions and progress tracking.
 
 **Skill behavior:**
-1. Receive chapter context from Hub
-2. Read progress.md → find next pending/needs-review unit
-3. Read unit file
-4. Execute teaching cycle (Spec §4.3):
-   - Phase 1: Explain (source-faithful summary)
-   - Phase 2: Checkpoint (2-4 mixed-format questions)
-   - Phase 3: Evaluate (correct/retry/explain pattern)
-   - Phase 4: Unit wrap (update progress, ask continue/stop)
-5. At session end: write session log
+1. Receive chapter context from Hub (including active session if any)
+2. Check for `active-session.md` — if exists, offer to resume at exact checkpoint
+3. If resuming: load unit, restore checkpoint index and state
+4. If starting fresh: read progress.md → find next pending/needs-review unit → read unit file
+5. Create `active-session.md` on entering a unit
+6. Execute teaching cycle (Spec §4.3):
+   - Phase 1: Explain (source-faithful summary) — update active-session phase=explain
+   - Phase 2: Checkpoint (2-4 mixed-format questions) — update active-session on each question
+   - Phase 3: Evaluate (correct/retry/explain pattern) — update active-session with attempts
+   - Phase 4: Unit wrap (update progress, ask continue/stop) — DELETE active-session.md
+7. At session end: write session log, delete active-session.md if at clean boundary
 
 **Tests (learn.test.js):**
 - Loads correct next unit from progress.md
 - Skips completed units
 - Prioritizes needs-review units (with acknowledgment)
+- Active session resume: loads interrupted checkpoint state correctly
+- Active session lifecycle: created → updated → deleted on unit complete
 - Updates progress.md after each unit (not batched)
 - Session log written with correct format
 - Source fidelity: explanation contains no terms absent from unit file
 
-**Acceptance:** All learn tests pass. Maps to AC-07 through AC-11, AC-15.
+**Acceptance:** All learn tests pass. Maps to AC-07 through AC-11, AC-15, AC-16.
 
 **Dependencies:** Tasks 2, 3, 5 (needs real unit files from Ingest).
 
@@ -270,25 +296,28 @@ study-assistant/
 **Skill behavior:**
 1. Receive chapter context from Hub
 2. Check pre-condition: at least 3 units complete or needs-review
-3. Load all unit files for the chapter
-4. Generate Pass 1 questions (Spec §4.4 rules)
-5. Present questions, collect answers
-6. Score and produce per-unit breakdown
-7. If Pass 2 triggered: generate targeted questions for weak units
-8. Write test results file
-9. Update progress.md with test results
-10. Provide recommendation
+3. Build chapter index from progress.md (unit titles, statuses, flagged concepts)
+4. Read unit headers and key terms only (NOT full content) to build question plan
+5. For each unit's questions: load that unit on demand, generate questions, release
+6. Generate Pass 1 questions (Spec §4.4 rules) — context-bounded
+7. Present questions, collect answers
+8. Score and produce per-unit breakdown
+9. If Pass 2 triggered: generate targeted questions for weak units (load those units on demand)
+10. Write test results file
+11. Update progress.md with test results
+12. Provide recommendation
 
 **Tests (test-spoke.test.js):**
 - Pre-condition: rejects test with < 3 qualifying units
 - Question generation covers all units
+- Context-bounded: never loads more than one full unit file at a time
 - Pass 2 triggered when overall < 80%
 - Pass 2 triggered when any unit < 70%
 - Pass 2 NOT triggered when all thresholds met
 - Test results file matches schema
 - Progress.md updated with test entry
 
-**Acceptance:** All test spoke tests pass. Maps to AC-12 through AC-14, AC-20.
+**Acceptance:** All test spoke tests pass. Maps to AC-12 through AC-14, AC-24, AC-25.
 
 **Dependencies:** Tasks 2, 3, 7 (needs progress data with completed units).
 
