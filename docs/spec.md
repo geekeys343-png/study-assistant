@@ -84,7 +84,14 @@
 - Checkbox list: `[x]` or `[ ]` + unit slug + status enum + date + optional score or flags
 - Status enum: `pending` | `in-progress` | `complete` | `needs-review` | `error`
 - `needs-review` MUST include `flagged:` with specific concept(s)
-- `error` MUST include `reason:` (e.g., "unit file missing"). Error units are skipped by Learn, excluded from Test, and not counted in progress summaries. Recovery: user can fix the issue and Learn spoke resets to `pending`.
+- `error` MUST include `reason:` (e.g., "unit file missing"). Error units are skipped by Learn, excluded from Test, and not counted in progress summaries.
+- **Status transitions:**
+  - `pending` → `in-progress` (Learn starts unit) → `complete` | `needs-review` (Learn finishes unit)
+  - `needs-review` → `in-progress` (Learn re-studies) → `complete` | `needs-review`
+  - `complete` → `needs-review` (Test scores < 70% on this unit)
+  - Any → `error` (unit file missing, corrupt, etc.)
+  - `error` → `pending` (user fixes issue, Learn validates unit exists and resets)
+  - Stale `in-progress` (active-session.md missing): Learn resets to `pending` on next load
 - Summary section: computed counts (Hub/Learn recalculate on read — these are convenience, not authoritative)
 - Tests section: dated entries with pass scores
 
@@ -112,9 +119,10 @@
 - Required fields: Date, Chapters, Status
 - Status enum: `active` | `in-progress` | `completed` | `closed`
 - Goals never auto-transition. User explicitly changes status.
+- **Chapter reference validation:** On goal create and Hub read, validate that all referenced chapter slugs exist in registry.md and on disk. If a referenced chapter is missing: surface as "Goal references missing chapter [slug]" and offer remove/relink actions.
 - File lives at `Brain/{Subject}/{Course-Professor}/goals.md`
 
-### 3.4 sessions/session-{date}.md
+### 3.4 sessions/session-{YYYYMMDD}-{HHMMSS}.md
 
 ```markdown
 # Session Log — 2026-05-16
@@ -165,7 +173,7 @@
 - Key Terms section (optional): extracted from content if present in source
 - Units are immutable after Ingest creates them. Learn spoke reads, never writes.
 
-### 3.6 tests/test-{date}.md
+### 3.6 tests/test-{YYYYMMDD}-{HHMMSS}.md
 
 ```markdown
 # Test Results — ch01-introduction — 2026-05-18
@@ -465,7 +473,7 @@ The Test spoke MUST NOT load all unit files simultaneously. Instead:
 5. Unload unit content after generating its questions before loading the next
 
 **Test generation rules — Pass 1:**
-- Question count: minimum 2 per unit, scaled by word count from `unit-index.md`. No arbitrary total cap.
+- Question count: minimum 2 per unit, scaled by word count from `unit-index.md`. Maximum 80 questions total. If > 80, cap at 80 and sample proportionally across units (every unit gets at least 2).
 - Format distribution: ~40% multiple choice, ~30% short answer, ~20% scenario/application, ~10% true/false
 - Coverage: every unit must have at least 2 questions
 - Difficulty: mix of recall (40%), application (40%), analysis (20%)
