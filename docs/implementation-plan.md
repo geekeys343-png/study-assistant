@@ -367,7 +367,7 @@ study-assistant/
 
 **This test walks the entire acceptance matrix from Spec §7.**
 
-**Acceptance:** E2E test passes. All 30 acceptance criteria (AC-01 through AC-30) covered.
+**Acceptance:** E2E test passes. All 31 acceptance criteria (AC-01 through AC-31) covered.
 
 **Dependencies:** Tasks 1-8 complete.
 
@@ -421,7 +421,7 @@ After each task, the subagent must confirm:
 - [ ] Task-specific acceptance criteria are covered
 
 After Task 9:
-- [ ] All 30 acceptance criteria (AC-01 through AC-30) verified
+- [ ] All 31 acceptance criteria (AC-01 through AC-31) verified
 - [ ] `npm test` passes with 0 failures
 - [ ] Complete flow demonstrated with test fixtures
 - [ ] Brain directory structure matches Design Overview §4

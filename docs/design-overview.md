@@ -1,6 +1,6 @@
 # Study Assistant Skill — Design Overview (v1)
 
-**Status:** Draft — Rounds 1-3 integrated
+**Status:** Hardened — Rounds 1-4 integrated
 **Date:** 2026-05-16
 **Source:** Brainstorming session 2026-05-14-001
 
@@ -173,6 +173,7 @@ Brain/
       - PDF → Extract text, preserve structure (headings, lists, tables)
       - PPTX → Extract slide text, speaker notes, embedded tables
       - Run extraction quality gate after each file
+      - **If any file fails extraction:** abort entire import. Report which file failed and why. Do NOT continue with remaining files — this prevents chapters with silently missing material. User may retry with the failed file removed (explicit confirmation required).
       - Output: Concatenated Markdown per source → `.importing/converted.md`
    b. **Decompose** into self-contained learning units:
       - Target: 1 unit = ~10-15 minutes of study time

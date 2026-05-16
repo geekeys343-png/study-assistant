@@ -523,8 +523,8 @@ Spokes communicate ONLY through:
 
 | Error | Spoke | Response |
 |-------|-------|----------|
-| PDF extraction fails | Ingest | Report which file failed, continue with remaining files, note gap in unit list |
-| PPTX extraction fails | Ingest | Same as PDF |
+| PDF extraction fails | Ingest | Abort entire import. Report which file failed and why. Do not continue with remaining files. User must retry without the failed file (explicit confirmation). |
+| PPTX extraction fails | Ingest | Same as PDF — abort entire import. |
 | progress.md missing | Learn | Create fresh progress.md from unit file listing |
 | Unit file missing | Learn | Report missing file, skip to next unit, mark as `error` in progress |
 | All units complete, user asks to study | Learn | Suggest Test spoke, or offer to re-study flagged units |
@@ -586,7 +586,8 @@ Each criterion has a unique ID for traceability.
 | AC-27 | Ingest creates unit-index.md with correct metadata for all units | Unit index test |
 | AC-28 | Image-only PPTX rejected by extraction quality gate | Quality gate test |
 | AC-29 | All state writes use atomic temp-file-rename pattern | Atomic write test |
-| AC-30 | All file schemas match the contracts defined in §3 | Schema compliance test |
+| AC-30 | Multi-file ingest aborts entirely if any file fails extraction | Atomic ingest failure test |
+| AC-31 | All file schemas match the contracts defined in §3 | Schema compliance test |
 
 ---
 
