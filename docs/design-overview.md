@@ -1,6 +1,6 @@
 # Study Assistant Skill — Design Overview (v1)
 
-**Status:** Draft — pending adversarial review
+**Status:** Draft — Round 1 integrated
 **Date:** 2026-05-16
 **Source:** Brainstorming session 2026-05-14-001
 
@@ -45,10 +45,19 @@ A Claude Code skill that turns file-based course materials (PDFs, PowerPoints) i
 
 ### 3.2 Two-Phase Architecture (Context Limit Mitigation)
 
-Large file sets (200+ slide decks) will exceed conversation context. The architecture handles this by design:
+Large file sets (200+ slide decks) will exceed conversation context. The architecture handles this through bounded context at every spoke:
 
-- **Ingest spoke** runs in its own session. It processes files, converts to Markdown, saves to disk, and exits. No teaching happens here.
-- **Learn spoke** starts a fresh session. It loads only the current learning unit from the saved Markdown files. It never sees the raw source files.
+- **Ingest spoke** runs in its own session. It processes files one at a time, converts to Markdown, writes units to disk, and moves to the next file. It never holds more than one source file in context simultaneously. Maximum unit size: 50KB Markdown (~12,000 words). If decomposition produces a unit larger than 50KB, split further.
+- **Learn spoke** starts a fresh session. It loads only the current learning unit from disk (max 50KB). It never sees raw source files or other units.
+- **Test spoke** starts a fresh session. It loads a chapter index (unit titles and key terms from progress.md, not full unit content) to generate questions. For each question that requires detailed source verification, it loads the specific unit on demand. It never loads all units simultaneously.
+
+**Hard limits (v1):**
+- Maximum unit file size: 50KB Markdown
+- Maximum units per chapter: 30
+- Maximum files per ingest: 10
+- Maximum pages/slides per source file: 200
+
+If any limit is exceeded, the spoke rejects with an explicit error and remediation suggestion (e.g., "Split this PDF into chapters before ingesting").
 
 This separation is not optional — it is a structural requirement for handling real course material volumes.
 
@@ -59,10 +68,11 @@ All state lives in files within the Brain directory:
 | File | Purpose | Written by | Read by |
 |------|---------|-----------|---------|
 | `registry.md` | Index of all subjects, courses, chapters | Hub, Ingest | Hub |
-| `progress.md` | Per-chapter unit completion, scores, timestamps | Learn, Test | Hub, Learn |
-| `session-log-{date}.md` | What happened in each study session | All spokes | Hub |
-| `units/*.md` | Converted learning units (one per file) | Ingest | Learn |
-| `test-results-{date}.md` | Assessment results with per-question breakdown | Test | Hub, Learn |
+| `progress.md` | Per-chapter unit completion, scores, timestamps | Learn, Test | Hub, Learn, Test |
+| `active-session.md` | Mid-unit checkpoint state for resume | Learn | Hub, Learn |
+| `sessions/session-{date}.md` | What happened in each completed study session | Learn | Hub |
+| `units/*.md` | Converted learning units (one per file, max 50KB) | Ingest | Learn, Test |
+| `tests/test-{date}.md` | Assessment results with per-question breakdown | Test | Hub, Learn |
 
 ---
 
@@ -82,7 +92,8 @@ Brain/
 │   │   │   │   ├── 01-introduction.md
 │   │   │   │   ├── 02-core-concepts.md
 │   │   │   │   └── 03-applications.md
-│   │   │   ├── sessions/                # Session logs
+│   │   │   ├── active-session.md         # Mid-unit resume state (deleted on clean exit)
+│   │   │   ├── sessions/                # Completed session logs
 │   │   │   │   ├── session-2026-05-16.md
 │   │   │   │   └── session-2026-05-18.md
 │   │   │   └── tests/                   # Test results
@@ -138,7 +149,7 @@ Brain/
 4. **Initialize tracking:**
    - Create `progress.md` with all units listed as `pending`
    - Update `registry.md` with new chapter entry
-   - Create `goals.md` if user specifies an upcoming quiz/exam
+   - Prompt: "Is there an upcoming quiz or exam for this material?" If yes → create `goals.md`. If no → proceed without (unguided mode).
    - Copy source files to `source/` directory
 5. **Present roadmap:** Show the user the unit list with estimated study time.
 
@@ -187,7 +198,7 @@ Brain/
 **Trigger:** User selects "Take a test" from Hub, or all units marked complete.
 
 **Flow:**
-1. **Load all units** for the chapter.
+1. **Load chapter index:** Read `progress.md` for unit titles, statuses, and flagged concepts. Read unit files one at a time to extract key terms and section headers (not full content). Build a question plan from the index.
 2. **Generate test — Pass 1 (Dress Rehearsal):**
    - Cover all units proportionally
    - Mixed format: multiple choice, short answer, scenario-based, true/false
@@ -234,9 +245,15 @@ Brain save is not a separate spoke — it is behavior distributed across all spo
 
 ## 6. Session Continuity
 
-### 6.1 Goal-Bound Sessions
+### 6.1 Goal-Bound vs. Unguided Sessions
 
-Every study effort is tied to a specific goal:
+Study sessions operate in two modes:
+
+**Goal-bound (recommended):** The user has an upcoming quiz or exam. Ingest prompts for goal details during setup. Goals provide deadline tracking, cross-chapter progress views, and urgency-based prioritization in the Hub dashboard.
+
+**Unguided:** The user just wants to study material without a specific deadline. The system works identically — units, checkpoints, tests, progress — but the Hub displays chapter-level progress only, with no deadline or cross-chapter aggregation. The user can add a goal later at any time.
+
+Ingest always prompts: "Is there an upcoming quiz or exam for this material?" If yes, create a goal. If no, proceed without one. Design Principle #2 (Event-Driven Studying) means goals are the intended workflow, but forcing them would violate Design Principle #3 (no overhead).
 
 ```markdown
 # goals.md
@@ -255,13 +272,37 @@ Goals stay active until:
 - The user explicitly closes the goal
 - (Goals never auto-close — the user controls lifecycle)
 
-### 6.2 Clean Resume
+### 6.2 Mid-Unit Resume State
+
+When the user exits mid-unit (closes the session during a checkpoint or explanation), the Learn spoke writes `active-session.md`:
+
+```markdown
+# Active Session — ch01-introduction
+
+- **Unit:** 02-marketing-mix
+- **Phase:** checkpoint
+- **Checkpoint index:** 2 of 4
+- **Attempts on current question:** 1
+- **Questions answered:** [1: correct, 2: pending]
+- **Flagged so far:** 4Ps definition
+- **Timestamp:** 2026-05-16T14:30:00
+```
+
+On next session start, if `active-session.md` exists:
+1. Learn spoke loads the unit and checkpoint state
+2. Resumes at the exact question (not the start of the unit)
+3. After the unit is completed or the session ends cleanly, `active-session.md` is deleted
+
+If the user explicitly says "start over" or "skip this unit," delete `active-session.md` and proceed from the next pending unit.
+
+### 6.3 Clean Resume
 
 When the user returns and says `/study`:
-1. Hub reads all `goals.md` files
-2. Identifies the most urgent active goal (nearest deadline)
-3. Shows: "Welcome back. Your Marketing midterm is in 16 days. You left off at Unit 3 of Chapter 2. Continue?"
-4. One confirmation → Learn spoke loads exact position. No re-setup, no re-reading state aloud, no overhead.
+1. Hub reads all `goals.md` files and scans for `active-session.md` files
+2. If an active session exists: "Welcome back. You were in the middle of Unit 2 — The Marketing Mix. Resume?"
+3. If no active session: identifies the most urgent active goal (nearest deadline) or most recently studied chapter (unguided mode)
+4. Shows: "Your Marketing midterm is in 16 days. Next up: Unit 4 of Chapter 1. Continue?"
+5. One confirmation → Learn spoke loads exact position. No re-setup, no overhead.
 
 ---
 
@@ -269,11 +310,21 @@ When the user returns and says `/study`:
 
 ### In scope for v1:
 - Single-user, local file system
-- PDF and PPTX input formats
+- PDF and PPTX input formats (text-extractable only)
 - Text extraction only (no images, no OCR)
 - English language content
 - Business studies domain (but no domain-specific logic — the skill is domain-agnostic in implementation)
 - File-based state (Markdown files, no external dependencies)
+
+### Hard v1 limits:
+- Maximum 10 files per ingest operation
+- Maximum 200 pages/slides per source file
+- Maximum 30 units per chapter
+- Maximum 50KB Markdown per unit file
+- Encrypted PDFs: rejected with "decrypt before ingesting" message
+- Scanned/image-only PDFs: rejected with "text-extractable PDFs only" message
+- Duplicate import (same chapter path already exists): warn and require explicit overwrite confirmation
+- Manually edited Brain files: spokes read as-is; malformed files trigger repair prompt, never silent corruption
 
 ### Explicitly out of scope for v1:
 - Multi-user / collaborative features
@@ -293,11 +344,13 @@ When the user returns and says `/study`:
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| Context limits with large file sets | HIGH | Two-phase architecture (Ingest/Learn separation) |
+| Context limits with large file sets | HIGH | Two-phase architecture + hard per-spoke context bounds (50KB unit cap, indexed Test generation) |
 | PDF extraction quality varies wildly | MEDIUM | v1 accepts text-only; user can manually fix converted units |
 | Checkpoint questions too easy/repetitive | MEDIUM | Mix formats; use source material for distractors |
 | Brain folder structure gets messy over time | LOW | Strict naming conventions; registry.md as index |
+| Mid-unit session loss | MEDIUM | `active-session.md` persists checkpoint state; cleaned on completion |
 | User abandons setup before reaching learning | HIGH | 2-minute setup rule (Design Principle #3) |
+| Unbounded file input | MEDIUM | Hard limits: 10 files, 200 pages, 30 units; exceeded = reject with suggestion |
 | Explanations diverge from professor's framing | MEDIUM | Stick to source material terminology exclusively |
 
 ---
