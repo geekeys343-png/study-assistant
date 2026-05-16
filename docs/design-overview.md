@@ -1,0 +1,315 @@
+# Study Assistant Skill — Design Overview (v1)
+
+**Status:** Draft — pending adversarial review
+**Date:** 2026-05-16
+**Source:** Brainstorming session 2026-05-14-001
+
+---
+
+## 1. Purpose
+
+A Claude Code skill that turns file-based course materials (PDFs, PowerPoints) into an interactive, tracked learning experience. The user drops study files, and the system organizes, converts, teaches, tests, and tracks progress — all anchored to a specific upcoming quiz or exam.
+
+**Target user:** Business studies student across multiple subjects (marketing, finance, strategy, accounting). Content ranges from conceptual to analytical to problem-solving.
+
+**Core value proposition:** Replace passive re-reading with active, checkpoint-driven learning that persists across sessions and adapts when the student struggles.
+
+---
+
+## 2. Design Principles
+
+1. **Working First, Smart Later** — Ship the simplest useful version of every component. Sophistication layers on after the end-to-end flow works.
+2. **Event-Driven Studying** — Every study session is anchored to a specific quiz or exam. The event determines scope, urgency, and completion criteria.
+3. **If It Feels Like Overhead, Simplify It** — If the user would rather just read the PDF than endure the setup, the step is too heavy. Setup-to-learning should take under 2 minutes.
+
+---
+
+## 3. Architecture
+
+### 3.1 Hub & Spoke
+
+```
+                    /study (Hub)
+                   /    |    \
+                  /     |     \
+           Ingest    Learn    Test
+           Spoke     Spoke    Spoke
+              \       |       /
+               \      |      /
+                Brain (File System)
+```
+
+- **Hub (`/study`)** is the single entry point. It reads Brain state, shows active goals, and routes to the appropriate spoke.
+- **Spokes** are independent sub-skills. Each spoke owns one phase of the workflow. Spokes communicate only through the Brain file system — never directly.
+- **Brain** is a folder structure on disk. No database, no state machine. Files are the source of truth.
+
+### 3.2 Two-Phase Architecture (Context Limit Mitigation)
+
+Large file sets (200+ slide decks) will exceed conversation context. The architecture handles this by design:
+
+- **Ingest spoke** runs in its own session. It processes files, converts to Markdown, saves to disk, and exits. No teaching happens here.
+- **Learn spoke** starts a fresh session. It loads only the current learning unit from the saved Markdown files. It never sees the raw source files.
+
+This separation is not optional — it is a structural requirement for handling real course material volumes.
+
+### 3.3 State Management
+
+All state lives in files within the Brain directory:
+
+| File | Purpose | Written by | Read by |
+|------|---------|-----------|---------|
+| `registry.md` | Index of all subjects, courses, chapters | Hub, Ingest | Hub |
+| `progress.md` | Per-chapter unit completion, scores, timestamps | Learn, Test | Hub, Learn |
+| `session-log-{date}.md` | What happened in each study session | All spokes | Hub |
+| `units/*.md` | Converted learning units (one per file) | Ingest | Learn |
+| `test-results-{date}.md` | Assessment results with per-question breakdown | Test | Hub, Learn |
+
+---
+
+## 4. Brain Directory Structure
+
+```
+Brain/
+├── registry.md                          # Master index of all tracked material
+├── {Subject}/
+│   ├── {Course-Professor}/
+│   │   ├── {Chapter}/
+│   │   │   ├── progress.md              # Unit completion status for this chapter
+│   │   │   ├── source/                  # Original uploaded files (preserved)
+│   │   │   │   ├── lecture-slides.pdf
+│   │   │   │   └── chapter-notes.pptx
+│   │   │   ├── units/                   # Converted learning units
+│   │   │   │   ├── 01-introduction.md
+│   │   │   │   ├── 02-core-concepts.md
+│   │   │   │   └── 03-applications.md
+│   │   │   ├── sessions/                # Session logs
+│   │   │   │   ├── session-2026-05-16.md
+│   │   │   │   └── session-2026-05-18.md
+│   │   │   └── tests/                   # Test results
+│   │   │       ├── test-2026-05-18.md
+│   │   │       └── test-2026-05-20.md
+│   │   └── goals.md                     # Active quiz/exam goals for this course
+│   └── ...
+└── ...
+```
+
+**Naming conventions:**
+- Subject: Title case, no abbreviation (`Marketing`, `Financial Accounting`)
+- Course-Professor: Hyphenated (`Principles-of-Marketing-Dr-Ahmed`)
+- Chapter: Slug-case (`ch01-introduction-to-marketing`)
+- Units: Zero-padded sequential (`01-topic-name.md`)
+
+---
+
+## 5. Component Designs (v1)
+
+### 5.1 Hub (`/study`)
+
+**Responsibility:** Entry point, state reader, router.
+
+**Flow:**
+1. Read `registry.md` to list all tracked subjects/chapters.
+2. Read `goals.md` files to find active quiz/exam deadlines.
+3. Present dashboard:
+   - Active goals sorted by deadline (nearest first)
+   - Per-goal progress summary (X of Y units complete, last session date)
+   - Quick actions: "Continue studying [Chapter]", "Start new chapter", "Take a test"
+4. Route to the appropriate spoke based on user selection.
+
+**v1 scope:** Simple text-based dashboard. No fancy formatting. Reads files, presents status, asks what to do.
+
+### 5.2 Ingest Spoke
+
+**Responsibility:** File conversion and unit decomposition.
+
+**Trigger:** User says "I want to study [files]" or Hub routes to ingest for new material.
+
+**Flow:**
+1. **Classify:** Prompt for subject, course/professor, chapter name. Propose a classification from file names if possible. User confirms.
+2. **Convert:** Process each file:
+   - PDF → Extract text, preserve structure (headings, lists, tables)
+   - PPTX → Extract slide text, speaker notes, embedded tables
+   - Output: Single concatenated Markdown file per source
+3. **Decompose:** Break converted content into self-contained learning units:
+   - Target: 1 unit = ~10-15 minutes of study time
+   - Boundaries: Topic shifts, section breaks, concept clusters
+   - Each unit must be self-contained (no dangling references to other units)
+   - Output: Numbered unit files in `units/` directory
+4. **Initialize tracking:**
+   - Create `progress.md` with all units listed as `pending`
+   - Update `registry.md` with new chapter entry
+   - Create `goals.md` if user specifies an upcoming quiz/exam
+   - Copy source files to `source/` directory
+5. **Present roadmap:** Show the user the unit list with estimated study time.
+
+**v1 constraints:**
+- No OCR, no image extraction (text-only from PDFs)
+- No multi-file synthesis (each file processed independently)
+- No smart reorganization (preserve source structure, just clean it up)
+- Basic decomposition by document sections/headings (not cognitive-load-based)
+
+### 5.3 Learn Spoke
+
+**Responsibility:** Interactive teaching with checkpoint questions.
+
+**Trigger:** User selects "Continue studying" from Hub, or directly asks to study a specific chapter.
+
+**Flow:**
+1. **Load state:** Read `progress.md` to find the next incomplete unit.
+2. **Load unit:** Read the unit Markdown file.
+3. **Teach:** For the current unit:
+   a. **Explain** the content — clear summary of key concepts, using source material terminology. Do not invent jargon. Do not diverge from what the material says.
+   b. **Checkpoint questions** (2-4 per unit):
+      - Format matches content type:
+        - Conceptual content → definition/explanation questions
+        - Analytical content → scenario/application questions
+        - Problem-solving content → calculation/process questions
+      - Mix of formats: multiple choice, short answer, true/false
+   c. **Evaluate responses:**
+      - Correct: Acknowledge, move forward.
+      - Incorrect: Explain the error specifically. Give one more try. If still wrong, explain fully and move on — don't loop endlessly.
+   d. **Mark unit status** in `progress.md`:
+      - `complete` — passed checkpoints
+      - `needs-review` — struggled but moved on (tag specific concepts)
+4. **Session boundary:** After each unit, ask: "Continue to the next unit, or stop for today?"
+5. **Save session log:** Write `session-log-{date}.md` with units covered, time spent, concepts flagged.
+
+**v1 constraints:**
+- No bridging to prior knowledge from Brain history
+- No adaptive difficulty adjustment
+- No time tracking per concept
+- Questions generated fresh each time (no question bank persistence)
+
+### 5.4 Test Spoke
+
+**Responsibility:** Comprehensive assessment across all units in a chapter.
+
+**Trigger:** User selects "Take a test" from Hub, or all units marked complete.
+
+**Flow:**
+1. **Load all units** for the chapter.
+2. **Generate test — Pass 1 (Dress Rehearsal):**
+   - Cover all units proportionally
+   - Mixed format: multiple choice, short answer, scenario-based, true/false
+   - 15-25 questions depending on chapter size
+   - Timed feel (suggest time target, don't enforce)
+3. **Score and review:**
+   - Present score as percentage and per-unit breakdown
+   - For each wrong answer: show correct answer with explanation
+   - Flag units where score < 70% as `needs-review`
+4. **Pass 2 (Remediation) — only if needed:**
+   - Triggered if overall score < 80% or any unit scores < 70%
+   - Targets only weak units
+   - 5-10 focused questions on flagged concepts
+   - After Pass 2, update final scores
+5. **Save results:** Write `test-results-{date}.md` with:
+   - Overall score
+   - Per-unit scores
+   - Per-question breakdown (question, answer given, correct answer, unit reference)
+   - Concepts still flagged as weak
+6. **Update progress:** Mark chapter as `tested` in `progress.md`. Update `goals.md` if this test relates to an active goal.
+
+**v1 constraints:**
+- Generic exam format only (no professor-specific patterns)
+- No exam paper ingestion for pattern learning
+- No spaced repetition or review scheduling
+- Questions generated fresh (no bank)
+
+### 5.5 Brain Save
+
+Brain save is not a separate spoke — it is behavior distributed across all spokes. Every spoke writes its outputs to the Brain directory structure defined in Section 4.
+
+**What gets saved:**
+- Ingest: source files, converted units, progress.md, registry.md entry, goals.md
+- Learn: updated progress.md, session logs
+- Test: test results, updated progress.md
+
+**What does NOT get saved in v1:**
+- Concept maps
+- Cross-chapter knowledge graphs
+- Flashcard decks
+- Confidence scores
+
+---
+
+## 6. Session Continuity
+
+### 6.1 Goal-Bound Sessions
+
+Every study effort is tied to a specific goal:
+
+```markdown
+# goals.md
+
+## Active Goals
+
+### Midterm Exam — Marketing Principles
+- **Date:** 2026-06-01
+- **Chapters:** ch01-introduction, ch02-market-research, ch03-consumer-behavior
+- **Status:** In progress
+- **Progress:** ch01 complete (tested 85%), ch02 in progress (3/7 units), ch03 not started
+```
+
+Goals stay active until:
+- The user marks the exam as passed/done
+- The user explicitly closes the goal
+- (Goals never auto-close — the user controls lifecycle)
+
+### 6.2 Clean Resume
+
+When the user returns and says `/study`:
+1. Hub reads all `goals.md` files
+2. Identifies the most urgent active goal (nearest deadline)
+3. Shows: "Welcome back. Your Marketing midterm is in 16 days. You left off at Unit 3 of Chapter 2. Continue?"
+4. One confirmation → Learn spoke loads exact position. No re-setup, no re-reading state aloud, no overhead.
+
+---
+
+## 7. Scope Boundaries
+
+### In scope for v1:
+- Single-user, local file system
+- PDF and PPTX input formats
+- Text extraction only (no images, no OCR)
+- English language content
+- Business studies domain (but no domain-specific logic — the skill is domain-agnostic in implementation)
+- File-based state (Markdown files, no external dependencies)
+
+### Explicitly out of scope for v1:
+- Multi-user / collaborative features
+- Cloud storage integration
+- Image/diagram extraction or analysis
+- Spaced repetition / review scheduling
+- Flashcard generation
+- Confidence scoring
+- Professor/exam pattern learning
+- Subject-adapted teaching pedagogy
+- Time tracking per concept
+- Cross-chapter knowledge bridging
+
+---
+
+## 8. Risk Register
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Context limits with large file sets | HIGH | Two-phase architecture (Ingest/Learn separation) |
+| PDF extraction quality varies wildly | MEDIUM | v1 accepts text-only; user can manually fix converted units |
+| Checkpoint questions too easy/repetitive | MEDIUM | Mix formats; use source material for distractors |
+| Brain folder structure gets messy over time | LOW | Strict naming conventions; registry.md as index |
+| User abandons setup before reaching learning | HIGH | 2-minute setup rule (Design Principle #3) |
+| Explanations diverge from professor's framing | MEDIUM | Stick to source material terminology exclusively |
+
+---
+
+## 9. Success Criteria
+
+The v1 is successful if a user can:
+
+1. Drop a PDF or PPTX file and have it converted to study units in under 2 minutes of interaction
+2. Study through all units in a chapter with checkpoint questions after each unit
+3. Take a comprehensive test and see per-unit score breakdown
+4. Close the session, return days later, and resume at the exact point they left off
+5. Track progress toward a specific exam across multiple chapters
+
+Each criterion maps to a testable acceptance scenario in the Spec document.
