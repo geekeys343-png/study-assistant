@@ -73,9 +73,9 @@ All state lives in files within the Brain directory:
 | `unit-index.md` | Unit manifest: slug, title, headings, key terms, word count | Ingest | Hub, Test |
 | `active-session.md` | Mid-unit checkpoint state for resume | Learn | Hub, Learn |
 | `brain.lock` | Per-Brain advisory lock file (PID + timestamp) | All spokes | All spokes |
-| `sessions/session-{date}.md` | Completed study session log | Learn | Hub |
+| `sessions/session-{YYYYMMDD}-{HHMMSS}.md` | Completed study session log | Learn | Hub |
 | `units/*.md` | Converted learning units (one per file, max 50KB) | Ingest | Learn, Test |
-| `tests/test-{date}.md` | Assessment results with per-question breakdown | Test | Hub, Learn |
+| `tests/test-{YYYYMMDD}-{HHMMSS}.md` | Assessment results with per-question breakdown | Test | Hub, Learn |
 
 ### 3.4 Advisory Locking
 
@@ -228,7 +228,7 @@ After decomposition, write `unit-index.md` containing per-unit: slug, title, H2/
       - `complete` — passed checkpoints
       - `needs-review` — struggled but moved on (tag specific concepts)
 4. **Session boundary:** After each unit, ask: "Continue to the next unit, or stop for today?"
-5. **Save session log:** Write `sessions/session-{date}.md` with units covered, time spent, concepts flagged.
+5. **Save session log:** Write `sessions/session-{YYYYMMDD}-{HHMMSS}.md` with units covered, time spent, concepts flagged.
 
 **v1 constraints:**
 - No bridging to prior knowledge from Brain history
@@ -258,7 +258,7 @@ After decomposition, write `unit-index.md` containing per-unit: slug, title, H2/
    - Targets only weak units
    - 5-10 focused questions on flagged concepts
    - After Pass 2, update final scores
-5. **Save results:** Write `tests/test-{date}.md` with:
+5. **Save results:** Write `tests/test-{YYYYMMDD}-{HHMMSS}.md` with:
    - Overall score
    - Per-unit scores
    - Per-question breakdown (question, answer given, correct answer, unit reference)
@@ -301,16 +301,16 @@ Study sessions operate in two modes:
 Ingest always prompts: "Is there an upcoming quiz or exam for this material?" If yes, create a goal. If no, proceed without one. Design Principle #2 (Event-Driven Studying) means goals are the intended workflow, but forcing them would violate Design Principle #3 (no overhead).
 
 ```markdown
-# goals.md
+# Goals — Principles-of-Marketing-Dr-Ahmed
 
-## Active Goals
-
-### Midterm Exam — Marketing Principles
+## Midterm Exam
 - **Date:** 2026-06-01
 - **Chapters:** ch01-introduction, ch02-market-research, ch03-consumer-behavior
-- **Status:** In progress
-- **Progress:** ch01 complete (tested 85%), ch02 in progress (3/7 units), ch03 not started
+- **Status:** in-progress
+- **Notes:** Focus on market research methods
 ```
+
+Goal progress is computed from `progress.md` and `tests/` files on read — not persisted in `goals.md`.
 
 Goals stay active until:
 - The user marks the exam as passed/done

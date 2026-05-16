@@ -93,8 +93,8 @@ study-assistant/
 - `ensureDir(path)` — Recursive mkdir
 - `readMarkdown(path)` — Read and return file content, or null if missing
 - `writeMarkdownAtomic(path, content)` — Write to `{path}.tmp` then rename to `{path}` (atomic on POSIX, best-effort on Windows)
-- `acquireLock(basePath, spoke, chapter)` — Write `brain.lock` if absent or stale (>5min); return success/failure
-- `releaseLock(basePath)` — Delete `brain.lock`
+- `acquireLock(basePath, spoke, chapter)` — Exclusive-create `brain.lock` (wx flag). If exists and stale (>5min), delete then re-acquire. Returns `{ success, ownerId }` or `{ success: false, reason }`.
+- `releaseLock(basePath, ownerId)` — Read lock, verify ownerId matches, delete only if owned. Returns false if not owned.
 - `isLocked(basePath)` — Check if lock exists and is fresh (<5min)
 - `listChapters(subject, course)` — List chapter directories
 - `scanBrain(basePath)` — Walk Brain directory, return structured index (ignores `.importing/` and `.backup-*/` dirs)
@@ -104,10 +104,12 @@ study-assistant/
 - `resolvePath` produces correct paths for all combinations
 - `readMarkdown` returns null for missing files (not throws)
 - `writeMarkdownAtomic` creates parent directories, writes via temp file
-- `acquireLock` succeeds when no lock exists
+- `acquireLock` succeeds when no lock exists (exclusive-create)
 - `acquireLock` fails when fresh lock exists
-- `acquireLock` succeeds when stale lock exists (>5min)
-- `releaseLock` deletes lock file
+- `acquireLock` succeeds when stale lock exists (>5min), re-acquires
+- `acquireLock` stale re-acquire race: if re-acquire fails (another session claimed), returns failure
+- `releaseLock` with correct ownerId: deletes lock
+- `releaseLock` with wrong ownerId: refuses to delete, returns false
 - `scanBrain` returns correct structure, ignores `.importing/` directories
 
 **Acceptance:** All brain.test.js tests pass. Maps to AC-19, AC-25, AC-29, AC-30.
@@ -135,9 +137,9 @@ study-assistant/
 - `updateGoalStatus(content, goalName, status)` → updated Markdown string
 
 **active-session.js:**
-- `parseActiveSession(content)` → `{ chapter, unit, phase, checkpointIndex, attempts, questionsAnswered, flagged, timestamp }`
-- `createActiveSession(chapter, unit, phase)` → Markdown string
-- `updateActiveSession(content, updates)` → updated Markdown string
+- `parseActiveSession(content)` → `{ chapter, unit, phase, checkpointIndex, attempts, flagged, timestamp, questions: [{ format, text, options, answer, status }] }`
+- `createActiveSession(chapter, unit, phase, questions)` → Markdown string (includes full question set from Spec §3.7)
+- `updateActiveSession(content, updates)` → updated Markdown string (can update question statuses)
 - Phase enum: `explain` | `checkpoint` | `evaluate`
 
 **unit-index.js:**
