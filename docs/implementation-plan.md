@@ -35,13 +35,15 @@ study-assistant/
 │   └── test/
 │       └── SKILL.md            # Test spoke skill definition
 ├── lib/
-│   ├── brain.js                # Brain directory operations (read/write/scan)
+│   ├── brain.js                # Brain directory ops (read/write/scan/lock)
 │   ├── registry.js             # Registry.md parsing and updating
 │   ├── progress.js             # Progress.md parsing and updating
 │   ├── goals.js                # Goals.md parsing and updating
+│   ├── active-session.js       # Active-session.md lifecycle
+│   ├── unit-index.js           # Unit-index.md parsing
 │   ├── session-log.js          # Session log writing
 │   ├── test-results.js         # Test results file writing
-│   └── file-converter.js       # PDF/PPTX → Markdown conversion
+│   └── file-converter.js       # PDF/PPTX → Markdown conversion + quality gate
 ├── templates/
 │   ├── registry.md             # Empty registry template
 │   ├── progress.md             # Empty progress template
@@ -90,18 +92,25 @@ study-assistant/
 - `resolvePath(subject, course, chapter, ...rest)` — Build Brain-relative paths using naming conventions from Design Overview §4
 - `ensureDir(path)` — Recursive mkdir
 - `readMarkdown(path)` — Read and return file content, or null if missing
-- `writeMarkdown(path, content)` — Write UTF-8 Markdown file
+- `writeMarkdownAtomic(path, content)` — Write to `{path}.tmp` then rename to `{path}` (atomic on POSIX, best-effort on Windows)
+- `acquireLock(basePath, spoke, chapter)` — Write `brain.lock` if absent or stale (>5min); return success/failure
+- `releaseLock(basePath)` — Delete `brain.lock`
+- `isLocked(basePath)` — Check if lock exists and is fresh (<5min)
 - `listChapters(subject, course)` — List chapter directories
-- `scanBrain(basePath)` — Walk Brain directory, return structured index of all subjects/courses/chapters
+- `scanBrain(basePath)` — Walk Brain directory, return structured index (ignores `.importing/` and `.backup-*/` dirs)
 
 **Tests (brain.test.js):**
 - `initBrain` creates directory
 - `resolvePath` produces correct paths for all combinations
 - `readMarkdown` returns null for missing files (not throws)
-- `writeMarkdown` creates parent directories
-- `scanBrain` returns correct structure for a populated Brain
+- `writeMarkdownAtomic` creates parent directories, writes via temp file
+- `acquireLock` succeeds when no lock exists
+- `acquireLock` fails when fresh lock exists
+- `acquireLock` succeeds when stale lock exists (>5min)
+- `releaseLock` deletes lock file
+- `scanBrain` returns correct structure, ignores `.importing/` directories
 
-**Acceptance:** All brain.test.js tests pass. Maps to AC-17 (multiple chapters coexist), AC-20 (schema compliance).
+**Acceptance:** All brain.test.js tests pass. Maps to AC-19, AC-25, AC-29, AC-30.
 
 ---
 
@@ -131,6 +140,11 @@ study-assistant/
 - `updateActiveSession(content, updates)` → updated Markdown string
 - Phase enum: `explain` | `checkpoint` | `evaluate`
 
+**unit-index.js:**
+- `parseUnitIndex(content)` → `{ chapter, units: [{ num, slug, title, headings, keyTerms, words, source }] }`
+- `createUnitIndex(chapter, units)` → Markdown table string
+- Used by Test spoke for context-bounded question planning
+
 **Tests:**
 - Round-trip: create → parse → verify fields for all file types
 - Append: add entry → parse → verify count
@@ -151,7 +165,9 @@ study-assistant/
 - `convertPptx(filePath)` → `{ markdown, metadata: { slides, title } }`
 - `convertFile(filePath)` → dispatches to correct converter based on extension; rejects unsupported types
 - `validatePdf(filePath)` → checks: encrypted? scanned/image-only? page count within limit?
+- `validateExtraction(markdown, metadata)` → checks: > 100 words total? PPTX avg > 50 words/slide?
 - `decompose(markdown, options)` → `[{ slug, title, content, sourceRef }]`; rejects if > 30 units or any unit > 50KB
+- `generateUnitIndex(chapter, units)` → unit-index.md content with headings, key terms, word counts
 
 **Conversion rules (from Spec §4.2):**
 - Preserve heading hierarchy
@@ -194,12 +210,18 @@ study-assistant/
 2. Validate file types (.pdf, .pptx only), reject encrypted/scanned, enforce hard limits (10 files, 200 pages)
 3. Check for duplicate chapter path — if exists, require explicit overwrite confirmation
 4. Prompt for classification (subject, course, chapter) — propose from filename if possible
-5. Run file conversion via lib/file-converter.js (one file at a time, write between files)
-6. Run decomposition (reject if > 30 units)
-7. Write unit files to `Brain/{path}/units/`
-8. Copy source files to `Brain/{path}/source/`
-9. Create `progress.md` via lib/progress.js
-10. Update `registry.md` via lib/registry.js
+5. Acquire brain.lock via lib/brain.js
+6. Run file conversion via lib/file-converter.js (one file at a time)
+7. Run extraction quality gate (reject image-only files)
+8. Run decomposition (reject if > 30 units)
+9. Write all outputs to staging dir `Brain/{path}/.importing/`:
+   - Unit files to `.importing/units/`
+   - Source files to `.importing/source/`
+   - `unit-index.md` to `.importing/`
+   - `progress.md` to `.importing/`
+10. Validate all limits, then atomically promote `.importing/` to final locations
+11. If overwrite: back up existing to `.backup-{date}/` before promoting
+12. Update `registry.md` via lib/registry.js (final step, makes chapter visible)
 11. Prompt: "Is there an upcoming quiz or exam?" → if yes, create `goals.md`; if no, proceed in unguided mode
 12. Display unit roadmap
 
@@ -214,8 +236,12 @@ study-assistant/
 - Duplicate chapter path → warning and overwrite flow
 - Ingest with goal → verify goals.md created
 - Ingest without goal → verify no goals.md, system works in unguided mode
+- Image-only PPTX → rejected by extraction quality gate
+- Interrupted ingest → .importing/ left behind, Hub ignores it
+- Overwrite existing chapter → backup created before promotion
+- unit-index.md → created with correct metadata
 
-**Acceptance:** All ingest tests pass. Maps to AC-01 through AC-04, AC-18, AC-20 through AC-22.
+**Acceptance:** All ingest tests pass. Maps to AC-01 through AC-04, AC-20 through AC-22, AC-26 through AC-28.
 
 **Dependencies:** Tasks 2, 3, 4.
 
