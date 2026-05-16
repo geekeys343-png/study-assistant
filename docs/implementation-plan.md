@@ -322,8 +322,8 @@ study-assistant/
 **Skill behavior:**
 1. Receive chapter context from Hub
 2. Check pre-condition: at least 3 units complete or needs-review
-3. Build chapter index from progress.md (unit titles, statuses, flagged concepts)
-4. Read unit headers and key terms only (NOT full content) to build question plan
+3. Read `unit-index.md` (sole planning source — titles, headings, key terms, word counts)
+4. Read `progress.md` for statuses and flagged concepts only (not for content planning)
 5. For each unit's questions: load that unit on demand, generate questions, release
 6. Generate Pass 1 questions (Spec §4.4 rules) — context-bounded
 7. Present questions, collect answers
@@ -367,7 +367,7 @@ study-assistant/
 
 **This test walks the entire acceptance matrix from Spec §7.**
 
-**Acceptance:** E2E test passes. All 20 acceptance criteria covered.
+**Acceptance:** E2E test passes. All 30 acceptance criteria (AC-01 through AC-30) covered.
 
 **Dependencies:** Tasks 1-8 complete.
 
@@ -421,7 +421,7 @@ After each task, the subagent must confirm:
 - [ ] Task-specific acceptance criteria are covered
 
 After Task 9:
-- [ ] All 20 acceptance criteria verified
+- [ ] All 30 acceptance criteria (AC-01 through AC-30) verified
 - [ ] `npm test` passes with 0 failures
 - [ ] Complete flow demonstrated with test fixtures
 - [ ] Brain directory structure matches Design Overview §4

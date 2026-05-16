@@ -1,6 +1,6 @@
 # Study Assistant Skill — Design Overview (v1)
 
-**Status:** Draft — Rounds 1-2 integrated
+**Status:** Draft — Rounds 1-3 integrated
 **Date:** 2026-05-16
 **Source:** Brainstorming session 2026-05-14-001
 
@@ -68,11 +68,12 @@ All state lives in files within the Brain directory:
 | File | Purpose | Written by | Read by |
 |------|---------|-----------|---------|
 | `registry.md` | Index of all subjects, courses, chapters | Hub, Ingest | Hub |
-| `progress.md` | Per-chapter unit completion, scores, timestamps | Learn, Test | Hub, Learn, Test |
+| `progress.md` | Per-chapter unit status, scores, timestamps, test entries | Learn, Test | Hub, Learn, Test |
+| `goals.md` | Active quiz/exam goals for a course | Ingest, Hub | Hub, Test |
 | `unit-index.md` | Unit manifest: slug, title, headings, key terms, word count | Ingest | Hub, Test |
 | `active-session.md` | Mid-unit checkpoint state for resume | Learn | Hub, Learn |
 | `brain.lock` | Per-Brain advisory lock file (PID + timestamp) | All spokes | All spokes |
-| `sessions/session-{date}.md` | What happened in each completed study session | Learn | Hub |
+| `sessions/session-{date}.md` | Completed study session log | Learn | Hub |
 | `units/*.md` | Converted learning units (one per file, max 50KB) | Ingest | Learn, Test |
 | `tests/test-{date}.md` | Assessment results with per-question breakdown | Test | Hub, Learn |
 
@@ -165,22 +166,27 @@ Brain/
 **Trigger:** User says "I want to study [files]" or Hub routes to ingest for new material.
 
 **Flow:**
-1. **Classify:** Prompt for subject, course/professor, chapter name. Propose a classification from file names if possible. User confirms.
-2. **Convert:** Process each file:
-   - PDF → Extract text, preserve structure (headings, lists, tables)
-   - PPTX → Extract slide text, speaker notes, embedded tables
-   - Output: Single concatenated Markdown file per source
-3. **Decompose:** Break converted content into self-contained learning units:
-   - Target: 1 unit = ~10-15 minutes of study time
-   - Boundaries: Topic shifts, section breaks, concept clusters
-   - Each unit must be self-contained (no dangling references to other units)
-   - Output: Numbered unit files in `units/` directory
-4. **Initialize tracking:**
-   - Create `progress.md` with all units listed as `pending`
-   - Update `registry.md` with new chapter entry
-   - Prompt: "Is there an upcoming quiz or exam for this material?" If yes → create `goals.md`. If no → proceed without (unguided mode).
-   - Copy source files to `source/` directory
-5. **Present roadmap:** Show the user the unit list with estimated study time.
+1. **Classify:** Prompt for subject, course/professor, chapter name. Propose from file names if possible. User confirms.
+2. **Acquire lock:** Write `brain.lock` via advisory locking protocol (§3.4).
+3. **Stage (all writes go to `.importing/` directory):**
+   a. **Convert** each file (one at a time, sequentially):
+      - PDF → Extract text, preserve structure (headings, lists, tables)
+      - PPTX → Extract slide text, speaker notes, embedded tables
+      - Run extraction quality gate after each file
+      - Output: Concatenated Markdown per source → `.importing/converted.md`
+   b. **Decompose** into self-contained learning units:
+      - Target: 1 unit = ~10-15 minutes of study time
+      - Boundaries: Topic shifts, section breaks, concept clusters
+      - Output: Numbered unit files → `.importing/units/`
+   c. **Generate** `unit-index.md` → `.importing/unit-index.md`
+   d. **Create** `progress.md` with all units as `pending` → `.importing/progress.md`
+   e. **Copy** source files → `.importing/source/`
+4. **Validate:** All limits (unit count ≤ 30, unit size ≤ 50KB, extraction quality). If any fail → abort, leave `.importing/` for cleanup.
+5. **Promote:** If chapter path exists and user confirmed overwrite → back up to `.backup-{date}/`. Move `.importing/` contents to final locations atomically.
+6. **Register:** Update `registry.md` (this is the last step — makes chapter visible to Hub).
+7. **Goal prompt:** "Is there an upcoming quiz or exam?" If yes → create `goals.md` (written after successful promotion, not staged).
+8. **Release lock.** Delete `brain.lock`.
+9. **Present roadmap:** Show unit list with estimated study time.
 
 **Extraction quality gate:**
 After conversion, before decomposition, validate:
@@ -221,7 +227,7 @@ After decomposition, write `unit-index.md` containing per-unit: slug, title, H2/
       - `complete` — passed checkpoints
       - `needs-review` — struggled but moved on (tag specific concepts)
 4. **Session boundary:** After each unit, ask: "Continue to the next unit, or stop for today?"
-5. **Save session log:** Write `session-log-{date}.md` with units covered, time spent, concepts flagged.
+5. **Save session log:** Write `sessions/session-{date}.md` with units covered, time spent, concepts flagged.
 
 **v1 constraints:**
 - No bridging to prior knowledge from Brain history
@@ -236,7 +242,7 @@ After decomposition, write `unit-index.md` containing per-unit: slug, title, H2/
 **Trigger:** User selects "Take a test" from Hub, or all units marked complete.
 
 **Flow:**
-1. **Load chapter index:** Read `unit-index.md` (written by Ingest) for unit titles, headings, key terms, and word counts. Read `progress.md` for statuses and flagged concepts. Build a question plan from the index without loading full unit content.
+1. **Load chapter index:** Read `unit-index.md` (sole planning source — contains unit titles, headings, key terms, word counts). Read `progress.md` for statuses and flagged concepts only. Build a question plan from `unit-index.md` without loading full unit content.
 2. **Generate test — Pass 1 (Dress Rehearsal):**
    - Cover all units: minimum 2 questions per unit, scaled by unit word count
    - Total questions: 2 per unit minimum (e.g., 30 units = 60 questions). No arbitrary cap.
@@ -251,12 +257,12 @@ After decomposition, write `unit-index.md` containing per-unit: slug, title, H2/
    - Targets only weak units
    - 5-10 focused questions on flagged concepts
    - After Pass 2, update final scores
-5. **Save results:** Write `test-results-{date}.md` with:
+5. **Save results:** Write `tests/test-{date}.md` with:
    - Overall score
    - Per-unit scores
    - Per-question breakdown (question, answer given, correct answer, unit reference)
    - Concepts still flagged as weak
-6. **Update progress:** Mark chapter as `tested` in `progress.md`. Update `goals.md` if this test relates to an active goal.
+6. **Update progress:** Append test entry to Tests section of `progress.md` (date, scores). Update unit statuses based on test results (units scoring < 70% → `needs-review`). Update `goals.md` if this test relates to an active goal. Do NOT write a chapter-level "tested" status — progress.md tracks unit-level status only.
 
 **v1 constraints:**
 - Generic exam format only (no professor-specific patterns)

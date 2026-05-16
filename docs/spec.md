@@ -113,7 +113,7 @@
 - Goals never auto-transition. User explicitly changes status.
 - File lives at `Brain/{Subject}/{Course-Professor}/goals.md`
 
-### 3.4 session-log-{date}.md
+### 3.4 sessions/session-{date}.md
 
 ```markdown
 # Session Log — 2026-05-16
@@ -164,7 +164,7 @@
 - Key Terms section (optional): extracted from content if present in source
 - Units are immutable after Ingest creates them. Learn spoke reads, never writes.
 
-### 3.6 test-results-{date}.md
+### 3.6 tests/test-{date}.md
 
 ```markdown
 # Test Results — ch01-introduction — 2026-05-18
@@ -451,10 +451,10 @@ If the source material is ambiguous, flag it to the user rather than interpretin
 
 **Context-bounded test generation:**
 The Test spoke MUST NOT load all unit files simultaneously. Instead:
-1. Read `progress.md` for unit titles, statuses, and flagged concepts (the chapter index)
-2. For each unit, read only the Key Terms section and H2/H3 headings (not full content)
-3. Generate a question plan from the index
-4. For questions requiring detailed source verification, load the specific unit on demand
+1. Read `unit-index.md` (sole planning source — contains unit titles, headings, key terms, word counts)
+2. Read `progress.md` for unit statuses and flagged concepts only (not for content planning)
+3. Generate a question plan from `unit-index.md`
+4. For questions requiring detailed source verification, load the specific unit file on demand
 5. Unload unit content after generating its questions before loading the next
 
 **Test generation rules — Pass 1:**
