@@ -137,14 +137,21 @@ describe('parseProgress', () => {
     expect(errors.some(e => e.field.toLowerCase().includes('flag') || e.message.toLowerCase().includes('flagged'))).toBe(true);
   });
 
-  it('malformed: unit with invalid status enum → structured error', () => {
+  it('malformed: unit with invalid status enum → structured error (stable field + named value)', () => {
     const bad = `# Progress — ch01-introduction
 
 ## Units
 - [ ] 01-intro — finished — 2026-05-16
 `;
     const { errors } = parseProgress(bad);
-    expect(errors.some(e => e.message.toLowerCase().includes('status') || e.field.toLowerCase().includes('status'))).toBe(true);
+    // Tasks 6/7 key off `field` — pin the exact stable identifier and require
+    // the message to name the offending value.
+    expect(errors).toContainEqual(
+      expect.objectContaining({
+        field: 'unit[0].status',
+        message: expect.stringContaining('"finished"'),
+      }),
+    );
   });
 
   it('malformed: error status unit without reason: → structured error', () => {

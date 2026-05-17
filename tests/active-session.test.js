@@ -210,7 +210,7 @@ describe('parseActiveSession', () => {
     expect(errors.some(e => e.field === 'timestamp')).toBe(true);
   });
 
-  it('malformed: question with invalid status enum → structured error', () => {
+  it('malformed: question with invalid status enum → structured error (stable field + named value)', () => {
     const bad = `# Active Session — ch01-introduction
 
 - **Unit:** 02-mix
@@ -221,7 +221,14 @@ describe('parseActiveSession', () => {
 1. [TF] Is this true? | **Answer: True** | **Status: wrong**
 `;
     const { errors } = parseActiveSession(bad);
-    expect(errors.some(e => e.field.includes('question') || e.message.toLowerCase().includes('status'))).toBe(true);
+    // Pin the exact stable `field` id Tasks 6/7 consume + require the message
+    // to name the offending value.
+    expect(errors).toContainEqual(
+      expect.objectContaining({
+        field: 'question[0].status',
+        message: expect.stringContaining('"wrong"'),
+      }),
+    );
   });
 
   it('question text containing commas round-trips correctly', () => {
@@ -301,6 +308,56 @@ describe('parseActiveSession', () => {
     expect(data.questions[0].answer).toBe('(Cash | Receivables) \\ Current Liabilities');
   });
 
+  it('total round-trip: answer with a trailing space recovered byte-exact (no content trim)', () => {
+    const questions = [
+      { format: 'SA', text: 'Pick an option.', options: [], answer: 'A ', status: 'pending' },
+    ];
+    const content = createActiveSession('ch01-introduction', '01-intro', 'checkpoint', questions);
+    const { data, errors } = parseActiveSession(content);
+    expect(errors).toEqual([]);
+    expect(data.questions[0].answer).toBe('A '); // trailing space preserved
+  });
+
+  it('total round-trip: text that is exactly " | " recovered byte-exact', () => {
+    const questions = [
+      { format: 'SA', text: ' | ', options: [], answer: 'x', status: 'pending' },
+    ];
+    const content = createActiveSession('ch01-introduction', '01-intro', 'checkpoint', questions);
+    const { data, errors } = parseActiveSession(content);
+    expect(errors).toEqual([]);
+    expect(data.questions).toHaveLength(1);
+    expect(data.questions[0].text).toBe(' | '); // pathological all-structural-looking text
+    expect(data.questions[0].answer).toBe('x');
+    expect(data.questions[0].options).toEqual([]);
+  });
+
+  it('total round-trip: an option with leading + trailing spaces recovered byte-exact', () => {
+    const questions = [
+      {
+        format: 'MC',
+        text: 'Choose:',
+        options: ['  A) padded option  ', 'B) normal'],
+        answer: 'A',
+        status: 'unanswered',
+      },
+    ];
+    const content = createActiveSession('ch01-introduction', '01-intro', 'checkpoint', questions);
+    const { data, errors } = parseActiveSession(content);
+    expect(errors).toEqual([]);
+    expect(data.questions[0].options[0]).toBe('  A) padded option  '); // edge spaces kept
+    expect(data.questions[0].options[1]).toBe('B) normal');
+  });
+
+  it('total round-trip: leading-space text recovered byte-exact (prefix regex not greedy)', () => {
+    const questions = [
+      { format: 'SA', text: ' leading space text', options: [], answer: 'y', status: 'pending' },
+    ];
+    const content = createActiveSession('ch01-introduction', '01-intro', 'checkpoint', questions);
+    const { data, errors } = parseActiveSession(content);
+    expect(errors).toEqual([]);
+    expect(data.questions[0].text).toBe(' leading space text');
+  });
+
   it('malformed: question line missing **Answer:** anchor → structured error, no silent truncation', () => {
     const bad = `# Active Session — ch01-introduction
 
@@ -346,6 +403,30 @@ describe('parseActiveSession', () => {
     const { data, errors } = parseActiveSession(bad);
     expect(errors.some(e => e.field === 'question[0].options')).toBe(true);
     expect(data.questions).toHaveLength(0);
+  });
+
+  it('malformed: ≥3 segments + valid **Answer:** but non-bold Status → structured question[0].status error', () => {
+    // Exercises the missing-**Status:**-anchor branch specifically: the line
+    // splits into >=3 structural segments and the Answer marker is valid, but
+    // the trailing segment is `Status: pending` (NOT bold) so the **Status:**
+    // anchor regex fails. Must be a structured error, not a throw/partial.
+    const bad = `# Active Session — ch01-introduction
+
+- **Unit:** 02-mix
+- **Phase:** checkpoint
+- **Timestamp:** 2026-05-16T14:30:00
+
+## Checkpoint Questions
+1. [SA] q | **Answer: x** | Status: pending
+`;
+    const { data, errors } = parseActiveSession(bad);
+    expect(errors).toContainEqual(
+      expect.objectContaining({
+        field: 'question[0].status',
+        message: expect.stringMatching(/Status/),
+      }),
+    );
+    expect(data.questions).toHaveLength(0); // no silent partial
   });
 });
 

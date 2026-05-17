@@ -118,7 +118,7 @@ describe('parseGoals', () => {
     expect(errors.some(e => e.field.toLowerCase().includes('chapter') || e.message.toLowerCase().includes('chapter'))).toBe(true);
   });
 
-  it('malformed: invalid Status enum → structured error', () => {
+  it('malformed: invalid Status enum → structured error (stable field + named value)', () => {
     const bad = `# Goals — Principles-of-Marketing-Dr-Ahmed
 
 ## Midterm Exam
@@ -127,7 +127,14 @@ describe('parseGoals', () => {
 - **Status:** done
 `;
     const { errors } = parseGoals(bad);
-    expect(errors.some(e => e.message.toLowerCase().includes('status') || e.field.toLowerCase().includes('status'))).toBe(true);
+    // Pin the exact stable `field` id Tasks 6/7 consume + require the message
+    // to name the offending value.
+    expect(errors).toContainEqual(
+      expect.objectContaining({
+        field: 'goal[0].status',
+        message: expect.stringContaining('"done"'),
+      }),
+    );
   });
 
   it('empty string → errors for missing H1', () => {
