@@ -59,6 +59,7 @@ import { parseProgress } from '../lib/progress.js';
 import { parseRegistry } from '../lib/registry.js';
 import { parseGoals } from '../lib/goals.js';
 import { parseUnitIndex } from '../lib/unit-index.js';
+import { convertPdf, decompose } from '../lib/file-converter.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(__dirname, 'fixtures');
@@ -966,5 +967,185 @@ describe('multi-file ingest (decomposition strategy)', () => {
     );
     expect(pData.units).toHaveLength(9);
     expect(pData.units.every((u) => u.status === 'pending')).toBe(true);
+  });
+});
+
+// ─── I1 — corrupt registry must abort, never silently drop entries ──────────
+
+describe('I1 — corrupt registry.md aborts atomically (no data loss)', () => {
+  it('ingesting a new chapter into an existing course whose registry.md has an unparseable block → {ok:false,code:io-error}; registry UNCHANGED on disk; nothing promoted; lock released', async () => {
+    // Pre-seed registry.md: one VALID Subject/Course entry (the course we are
+    // about to add a chapter to) + one deliberately MALFORMED block that
+    // parseRegistry will salvage-and-error on (missing required fields + a
+    // broken H2 with no " / " separator). Rebuilding from parsed `data` would
+    // drop the malformed block — the I1 guard must abort instead.
+    const registryPath = path.join(brainPath, 'registry.md');
+    const corruptRegistry = [
+      '# Study Registry',
+      '',
+      `## ${SUBJECT} / ${COURSE}`,
+      '- **Chapters:** ch00-existing',
+      '- **Added:** 2026-05-01',
+      '- **Last session:** 2026-05-10',
+      '',
+      '## ThisBlockHasNoSlashSeparator',
+      '- **Chapters:**',
+      '- **Added:**',
+      '',
+    ].join('\n');
+    await fsp.mkdir(brainPath, { recursive: true });
+    await fsp.writeFile(registryPath, corruptRegistry);
+    const registryBefore = await fsp.readFile(registryPath, 'utf8');
+
+    const pdf = await stageFixture(SAMPLE_PDF, 'sample.pdf');
+    const res = await ingest({
+      basePath: brainPath,
+      files: [pdf],
+      classification: classify('ch01-introduction'), // NEW chapter, EXISTING course
+      goal: null,
+    });
+
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe('failed');
+    expect(res.code).toBe('io-error');
+    expect(res.reason).toMatch(/registry\.md is corrupt/i);
+
+    // registry.md is byte-for-byte UNCHANGED (no rebuild, no data loss).
+    expect(await fsp.readFile(registryPath, 'utf8')).toBe(registryBefore);
+
+    // Nothing promoted; .importing/ left for cleanup; lock released.
+    const cdir = chapterDir('ch01-introduction');
+    expect(await exists(path.join(cdir, 'units'))).toBe(false);
+    expect(await exists(path.join(cdir, 'progress.md'))).toBe(false);
+    expect(await exists(path.join(cdir, 'unit-index.md'))).toBe(false);
+    expect(await exists(path.join(cdir, '.importing'))).toBe(true);
+    expect(typeof res.importingDir).toBe('string');
+    expect(await isLocked(brainPath)).toBe(false);
+  });
+
+  it('a CLEAN multi-entry registry still aggregates a new chapter into the existing course (I1 guard does not over-trigger)', async () => {
+    const registryPath = path.join(brainPath, 'registry.md');
+    const cleanRegistry = [
+      '# Study Registry',
+      '',
+      `## ${SUBJECT} / ${COURSE}`,
+      '- **Chapters:** ch00-existing',
+      '- **Added:** 2026-05-01',
+      '- **Last session:** 2026-05-10',
+      '',
+      '## Finance / Financial-Accounting-Dr-Smith',
+      '- **Chapters:** ch01-intro',
+      '- **Added:** 2026-05-02',
+      '- **Last session:** 2026-05-11',
+      '',
+    ].join('\n');
+    await fsp.mkdir(brainPath, { recursive: true });
+    await fsp.writeFile(registryPath, cleanRegistry);
+
+    const pdf = await stageFixture(SAMPLE_PDF, 'sample.pdf');
+    const res = await ingest({
+      basePath: brainPath,
+      files: [pdf],
+      classification: classify('ch01-introduction'),
+      goal: null,
+    });
+
+    expect(res.ok).toBe(true);
+    const { data, errors } = parseRegistry(
+      await readMarkdown(registryPath),
+    );
+    expect(errors).toEqual([]);
+    const mkt = data.entries.find(
+      (e) => e.subject === SUBJECT && e.course === COURSE,
+    );
+    expect(mkt.chapters.sort()).toEqual(['ch00-existing', 'ch01-introduction']);
+    // The unrelated Finance entry is preserved untouched.
+    const fin = data.entries.find((e) => e.subject === 'Finance');
+    expect(fin).toBeTruthy();
+    expect(fin.chapters).toEqual(['ch01-intro']);
+  });
+});
+
+// ─── M2 — lock the decompose() NN- slug-prefix coupling ─────────────────────
+
+describe('M2 — decompose() slug prefix contract (load-bearing coupling)', () => {
+  it('every slug decompose() returns matches /^\\d+-/ (the prefix lib/ingest.js strips to build global slugs)', async () => {
+    // lib/ingest.js builds globally-unique slugs by stripping decompose()'s
+    // per-file "NN-" prefix and re-prefixing the global zero-padded index.
+    // If file-converter ever changes that prefix format, global slugs would
+    // silently become malformed — this test fails loudly first.
+    const { markdown } = await convertPdf(SAMPLE_PDF);
+    const units = decompose(markdown, { source: 'sample.pdf' });
+    expect(units.length).toBeGreaterThan(0);
+    for (const u of units) {
+      expect(u.slug).toMatch(/^\d+-/);
+    }
+
+    // Also assert it on a synthetic multi-section markdown (covers titled +
+    // empty-title fallback sections).
+    const md = [
+      '## First Section',
+      'Body one with enough words to be a real unit, not an empty stub.',
+      '',
+      '## Second Section',
+      'Body two with enough words to be a real unit, not an empty stub.',
+      '',
+      '## !!!',
+      'Body three with enough words to be a real unit, not an empty stub.',
+      '',
+    ].join('\n');
+    const units2 = decompose(md, { source: 'synthetic.pdf' });
+    expect(units2.length).toBe(3);
+    for (const u of units2) {
+      expect(u.slug).toMatch(/^\d+-/);
+    }
+  });
+});
+
+// ─── M5 — goals.md write fails AFTER a successful promotion (soft-fail) ──────
+
+describe('M5 — goal soft-fail after successful promotion', () => {
+  it('if goals.md cannot be written, the chapter is still fully promoted + registered and result is {ok:true, goalCreated:false}', async () => {
+    // Make goals.md UNwritable by pre-creating a DIRECTORY at the goals.md
+    // path. writeMarkdownAtomic will fail to write the file there; the ingest
+    // must treat this as a soft failure (chapter already live + registered).
+    const goalsPath = resolvePath(brainPath, SUBJECT, COURSE, 'goals.md');
+    await fsp.mkdir(goalsPath, { recursive: true }); // a dir where the file goes
+
+    const pdf = await stageFixture(SAMPLE_PDF, 'sample.pdf');
+    const res = await ingest({
+      basePath: brainPath,
+      files: [pdf],
+      classification: classify(),
+      goal: { name: 'Midterm Exam', date: '2026-06-01', status: 'active' },
+    });
+
+    // Soft-fail: ingest still succeeds; chapter is committed.
+    expect(res.ok).toBe(true);
+    expect(res.status).toBe('success');
+    expect(res.goalCreated).toBe(false);
+
+    const cdir = chapterDir();
+    expect(await exists(path.join(cdir, 'units'))).toBe(true);
+    const { data: pData, errors } = parseProgress(
+      await readMarkdown(path.join(cdir, 'progress.md')),
+    );
+    expect(errors).toEqual([]);
+    expect(pData.units).toHaveLength(4);
+
+    // registry.md WAS updated (chapter is visible to Hub).
+    const { data: rData } = parseRegistry(
+      await readMarkdown(path.join(brainPath, 'registry.md')),
+    );
+    expect(
+      rData.entries.some(
+        (e) => e.subject === SUBJECT && e.chapters.includes(CHAPTER),
+      ),
+    ).toBe(true);
+
+    // goals.md path is still the (empty) directory we created — no file
+    // clobbered it, and staging was cleaned up, lock released.
+    expect(await exists(path.join(cdir, '.importing'))).toBe(false);
+    expect(await isLocked(brainPath)).toBe(false);
   });
 });
