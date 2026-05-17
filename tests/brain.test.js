@@ -393,6 +393,66 @@ describe('isLocked', () => {
   });
 });
 
+describe('CRLF lock-file tolerance (Windows-editor rewrite)', () => {
+  // parseLock must extract fields from a brain.lock whose lines were
+  // rewritten with \r\n (e.g. opened+saved by a Windows editor, or copied
+  // across a CRLF-normalizing transport). This locks in that currently
+  // load-bearing behavior so a future regex tightening can't silently
+  // break Owner/Timestamp parsing on real-world Windows lock files.
+  const crlfLockBody = (opts) => lockBody(opts).replace(/\n/g, '\r\n');
+
+  it('a FRESH CRLF lock blocks acquisition (Timestamp parsed from CRLF)', async () => {
+    await ensureDir(brainPath);
+    await fsp.writeFile(
+      lockFilePath(),
+      crlfLockBody({ timestamp: new Date().toISOString() }),
+      'utf8',
+    );
+    // Sanity: the on-disk lock really does use CRLF.
+    expect(fs.readFileSync(lockFilePath(), 'utf8')).toContain('\r\n');
+
+    const res = await acquireLock(brainPath, 'learn', 'ch01-introduction');
+    expect(res.success).toBe(false);
+    expect(res.reason).toMatch(/active/i);
+    expect(res.reason).toContain('ch01-introduction');
+    // isLocked must also read the CRLF timestamp as fresh.
+    expect(await isLocked(brainPath)).toBe(true);
+  });
+
+  it('a STALE CRLF lock is treated stale and re-acquired', async () => {
+    await ensureDir(brainPath);
+    const old = new Date(Date.now() - (LOCK_STALE_MS + 60_000)).toISOString();
+    await fsp.writeFile(
+      lockFilePath(),
+      crlfLockBody({ timestamp: old, owner: 'crlf-dead-token' }),
+      'utf8',
+    );
+    expect(await isLocked(brainPath)).toBe(false);
+
+    const res = await acquireLock(brainPath, 'test', 'ch02-stuff');
+    expect(res.success).toBe(true);
+    const body = fs.readFileSync(lockFilePath(), 'utf8');
+    expect(body).toContain(`- **Owner:** ${res.ownerId}`);
+    expect(body).not.toContain('crlf-dead-token');
+  });
+
+  it('releaseLock matches the Owner token parsed from CRLF content', async () => {
+    await ensureDir(brainPath);
+    const owner = 'CRLF-owner-token-12345';
+    await fsp.writeFile(
+      lockFilePath(),
+      crlfLockBody({ owner, timestamp: new Date().toISOString() }),
+      'utf8',
+    );
+    // Wrong owner is still refused even with CRLF content.
+    expect(await releaseLock(brainPath, 'not-the-owner')).toBe(false);
+    expect(fs.existsSync(lockFilePath())).toBe(true);
+    // Correct owner, parsed out of CRLF body, releases the lock.
+    expect(await releaseLock(brainPath, owner)).toBe(true);
+    expect(fs.existsSync(lockFilePath())).toBe(false);
+  });
+});
+
 describe('listChapters', () => {
   it('returns [] when the course directory does not exist', async () => {
     const chapters = await listChapters(
