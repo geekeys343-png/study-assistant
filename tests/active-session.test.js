@@ -239,6 +239,114 @@ describe('parseActiveSession', () => {
     expect(data.questions[0].text).toBe('Which of the following: a, b, or c?');
     expect(data.questions[0].options[0]).toBe('A) Option a, first');
   });
+
+  it('pipe-safe: question text with " | " and a bare "|" round-trips exactly', () => {
+    const questions = [
+      {
+        format: 'SA',
+        text: 'In a T-account, Debit | Credit columns balance. Is 2|3 a valid ratio | proportion?',
+        options: [],
+        answer: 'Yes, 2|3 expresses a 2-to-3 ratio',
+        status: 'unanswered',
+      },
+    ];
+    const content = createActiveSession('ch01-introduction', '01-intro', 'checkpoint', questions);
+    const { data, errors } = parseActiveSession(content);
+    expect(errors).toEqual([]);
+    expect(data.questions).toHaveLength(1);
+    expect(data.questions[0].text).toBe(
+      'In a T-account, Debit | Credit columns balance. Is 2|3 a valid ratio | proportion?',
+    );
+    expect(data.questions[0].answer).toBe('Yes, 2|3 expresses a 2-to-3 ratio');
+    expect(data.questions[0].options).toEqual([]);
+  });
+
+  it('pipe-safe: MC option text containing "|" round-trips, options array intact', () => {
+    const questions = [
+      {
+        format: 'MC',
+        text: 'Which expression is the current ratio?',
+        options: [
+          'A) Current Assets | Current Liabilities',
+          'B) Assets - Liabilities | Equity',
+          'C) Net Income | Revenue',
+          'D) Debit | Credit',
+        ],
+        answer: 'A',
+        status: 'unanswered',
+      },
+    ];
+    const content = createActiveSession('ch01-introduction', '01-intro', 'checkpoint', questions);
+    const { data, errors } = parseActiveSession(content);
+    expect(errors).toEqual([]);
+    expect(data.questions[0].options).toHaveLength(4);
+    expect(data.questions[0].options[0]).toBe('A) Current Assets | Current Liabilities');
+    expect(data.questions[0].options[3]).toBe('D) Debit | Credit');
+    expect(data.questions[0].answer).toBe('A');
+  });
+
+  it('pipe-safe: answer containing "|" and a backslash round-trips', () => {
+    const questions = [
+      {
+        format: 'SA',
+        text: 'Express the quick ratio formula.',
+        options: [],
+        answer: '(Cash | Receivables) \\ Current Liabilities',
+        status: 'pending',
+      },
+    ];
+    const content = createActiveSession('ch01-introduction', '01-intro', 'checkpoint', questions);
+    const { data, errors } = parseActiveSession(content);
+    expect(errors).toEqual([]);
+    expect(data.questions[0].answer).toBe('(Cash | Receivables) \\ Current Liabilities');
+  });
+
+  it('malformed: question line missing **Answer:** anchor → structured error, no silent truncation', () => {
+    const bad = `# Active Session — ch01-introduction
+
+- **Unit:** 02-mix
+- **Phase:** checkpoint
+- **Timestamp:** 2026-05-16T14:30:00
+
+## Checkpoint Questions
+1. [SA] A question with no answer marker | **Status: pending**
+`;
+    const { data, errors } = parseActiveSession(bad);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.some(e => /question\[0\]/.test(e.field) && /Answer/i.test(e.message))).toBe(true);
+    // The malformed question must NOT be silently emitted as a partial.
+    expect(data.questions).toHaveLength(0);
+  });
+
+  it('malformed: question line with bad [FMT] tag → structured error', () => {
+    const bad = `# Active Session — ch01-introduction
+
+- **Unit:** 02-mix
+- **Phase:** checkpoint
+- **Timestamp:** 2026-05-16T14:30:00
+
+## Checkpoint Questions
+1. [XYZ] Some prompt | **Answer: foo** | **Status: pending**
+`;
+    const { data, errors } = parseActiveSession(bad);
+    expect(errors.some(e => e.field === 'question[0].format')).toBe(true);
+    expect(data.questions).toHaveLength(0);
+  });
+
+  it('malformed: MC question with no options → structured error', () => {
+    const bad = `# Active Session — ch01-introduction
+
+- **Unit:** 02-mix
+- **Phase:** checkpoint
+- **Timestamp:** 2026-05-16T14:30:00
+
+## Checkpoint Questions
+1. [MC] An MC question that forgot its options | **Answer: A** | **Status: pending**
+`;
+    const { data, errors } = parseActiveSession(bad);
+    expect(errors.some(e => e.field === 'question[0].options')).toBe(true);
+    expect(data.questions).toHaveLength(0);
+  });
 });
 
 // ─── updateActiveSession ─────────────────────────────────────────────────────
@@ -334,5 +442,44 @@ describe('updateActiveSession', () => {
     expect(data.questions[0].text).toBe('What are the four components of the marketing mix?');
     expect(data.questions[0].options).toHaveLength(4);
     expect(data.questions[1].answer).toBe('A good, service, or idea offered to satisfy needs');
+  });
+
+  it('pipe-safe lifecycle: create → update status → parse preserves pipes in text/options/answer', () => {
+    const pipeQuestions = [
+      {
+        format: 'MC',
+        text: 'Which formula gives the current ratio?',
+        options: [
+          'A) Current Assets | Current Liabilities',
+          'B) Cash | Equity',
+        ],
+        answer: 'A',
+        status: 'unanswered',
+      },
+      {
+        format: 'SA',
+        text: 'Explain Debit | Credit in a T-account.',
+        options: [],
+        answer: 'Debits left | Credits right',
+        status: 'pending',
+      },
+    ];
+    const content = createActiveSession('ch01-introduction', '02-marketing-mix', 'checkpoint', pipeQuestions);
+    const updated = updateActiveSession(content, {
+      phase: 'evaluate',
+      questionUpdates: [
+        { index: 0, status: 'correct' },
+        { index: 1, status: 'incorrect' },
+      ],
+    });
+    const { data, errors } = parseActiveSession(updated);
+    expect(errors).toEqual([]);
+    expect(data.questions[0].status).toBe('correct');
+    expect(data.questions[0].text).toBe('Which formula gives the current ratio?');
+    expect(data.questions[0].options[0]).toBe('A) Current Assets | Current Liabilities');
+    expect(data.questions[0].options[1]).toBe('B) Cash | Equity');
+    expect(data.questions[1].status).toBe('incorrect');
+    expect(data.questions[1].text).toBe('Explain Debit | Credit in a T-account.');
+    expect(data.questions[1].answer).toBe('Debits left | Credits right');
   });
 });
