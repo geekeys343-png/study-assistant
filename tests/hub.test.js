@@ -479,6 +479,73 @@ describe('parseIntent — routing decisions (AC-06)', () => {
     expect(i.files.sort()).toEqual(['/tmp/a.pdf', '/tmp/b.pptx']);
   });
 
+  // ── review fix: robust file-path detection (spaces, quotes, anchoring) ──
+
+  it('unquoted path with spaces is preserved, not truncated', () => {
+    const i = parseIntent('./docs/My Notes.pptx', model);
+    expect(i.action).toBe('ingest');
+    expect(i.files).toEqual(['./docs/My Notes.pptx']);
+  });
+
+  it('unquoted spaced path embedded after a verb keeps the full path', () => {
+    const i = parseIntent('ingest ./Lecture 1.pdf', model);
+    expect(i.action).toBe('ingest');
+    expect(i.files).toEqual(['./Lecture 1.pdf']);
+  });
+
+  it('double-quoted path with spaces → captured verbatim without quotes', () => {
+    const i = parseIntent('import "C:\\My Files\\Week 3 Slides.pptx"', model);
+    expect(i.action).toBe('ingest');
+    expect(i.files).toEqual(['C:\\My Files\\Week 3 Slides.pptx']);
+  });
+
+  it('single-quoted path with spaces → captured verbatim without quotes', () => {
+    const i = parseIntent("'./docs/My Notes.pdf'", model);
+    expect(i.action).toBe('ingest');
+    expect(i.files).toEqual(['./docs/My Notes.pdf']);
+  });
+
+  it('two paths in one input (quoted + unquoted) → both intact, in order', () => {
+    const i = parseIntent('"a b.pdf" ./c d.pptx', model);
+    expect(i.action).toBe('ingest');
+    expect(i.files).toEqual(['a b.pdf', './c d.pptx']);
+  });
+
+  it('comma-separated mixed quoted/unquoted paths → all intact, in order', () => {
+    const i = parseIntent(
+      'use "/tmp/My Deck.pptx", ./reports/Q1 Summary.pdf',
+      model,
+    );
+    expect(i.action).toBe('ingest');
+    expect(i.files).toEqual([
+      '/tmp/My Deck.pptx',
+      './reports/Q1 Summary.pdf',
+    ]);
+  });
+
+  it('archive.pdf.bak is NOT treated as a file (extension not terminal)', () => {
+    const i = parseIntent('archive.pdf.bak', model);
+    expect(i.action).not.toBe('ingest');
+    expect(i.files).toBeUndefined();
+  });
+
+  it('a .pdf.bak token mixed with prose does not yield an ingest', () => {
+    const i = parseIntent('what about old/archive.pptx.bak here', model);
+    expect(i.action).not.toBe('ingest');
+  });
+
+  it('regression: plain no-space path still routes to ingest', () => {
+    const i = parseIntent('./fixtures/sample.pdf', model);
+    expect(i.action).toBe('ingest');
+    expect(i.files).toEqual(['./fixtures/sample.pdf']);
+  });
+
+  it('regression: a real terminal .pdf next to a .pdf.bak is the only match', () => {
+    const i = parseIntent('./real slides.pdf not archive.pdf.zip', model);
+    expect(i.action).toBe('ingest');
+    expect(i.files).toEqual(['./real slides.pdf']);
+  });
+
   it('"study ch01-introduction" → learn with chapter context', () => {
     const i = parseIntent('study ch01-introduction', model);
     expect(i.action).toBe('learn');
