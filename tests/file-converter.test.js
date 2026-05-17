@@ -198,6 +198,42 @@ describe('convertFile', () => {
   });
 });
 
+// ─── I3: library-throw containment (conversion-failed) ───────────────────────
+
+describe('conversion-failed (I3 library-throw containment)', () => {
+  it('convertPdf surfaces a pdf-parse throw as ConversionError code=conversion-failed', async () => {
+    const { writeFile, unlink } = await import('node:fs/promises');
+    const tmp = path.join(FIXTURES, '_corrupt_test.pdf');
+    // Has %PDF header (so .pdf dispatch succeeds) but a structurally invalid body
+    await writeFile(tmp, Buffer.from('%PDF-1.4\nthis is not a valid pdf at all\n%%EOF', 'utf8'));
+    try {
+      let err;
+      try { await convertFile(tmp); } catch (e) { err = e; }
+      expect(err).toBeInstanceOf(ConversionError);
+      expect(err.code).toBe('conversion-failed');
+      expect(err.message).toMatch(/Failed to parse PDF/i);
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  });
+
+  it('convertPptx surfaces an officeparser throw as ConversionError code=conversion-failed', async () => {
+    const { writeFile, unlink } = await import('node:fs/promises');
+    const tmp = path.join(FIXTURES, '_corrupt_test.pptx');
+    // Not a valid ZIP/PPTX — officeparser will throw
+    await writeFile(tmp, Buffer.from('not a zip file', 'utf8'));
+    try {
+      let err;
+      try { await convertFile(tmp); } catch (e) { err = e; }
+      expect(err).toBeInstanceOf(ConversionError);
+      expect(err.code).toBe('conversion-failed');
+      expect(err.message).toMatch(/Failed to parse PPTX/i);
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  });
+});
+
 // ─── validatePdf ─────────────────────────────────────────────────────────────
 
 describe('validatePdf', () => {
@@ -378,6 +414,64 @@ describe('decompose', () => {
     const md = `## Giant Section\n\n${paragraphs.join('\n\n')}\n`;
     const units = decompose(md, { source: 'giant.pdf' });
     expect(units.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // C1 regression — the test above uses 10 paragraphs and MASKS the
+  // heading-only-stub bug; this one uses ONE giant single paragraph (no \n\n).
+  it('C1: oversized H2 with ONE giant single paragraph (no \\n\\n) — no heading-only stub', () => {
+    // > 2000 words, single paragraph, no internal blank lines
+    const md = `## Big Section\n\n${words(2500, 'g')}`;
+    const units = decompose(md, { source: 'x.pdf' });
+
+    // (a) NO unit's content is just the heading line
+    for (const u of units) {
+      const stripped = u.content.replace(/^##\s+[^\n]*\n*/, '').trim();
+      expect(stripped.length).toBeGreaterThan(0);
+      expect(u.content.trim()).not.toBe('## Big Section');
+    }
+    // (b) the heading text appears in the FIRST real unit's content
+    expect(units[0].content).toMatch(/## Big Section/);
+    // (c) no off-by-one stub: a 2500-word single paragraph stays as 1 unit
+    //     (it cannot be paragraph-split — there are no \n\n boundaries —
+    //      and 2500 words is well under the 50KB hard cap)
+    expect(units).toHaveLength(1);
+    // (d) every unit has real body words (heading excluded)
+    for (const u of units) {
+      const bodyWords = u.content
+        .replace(/^##\s+[^\n]*\n*/, '')
+        .split(/\s+/)
+        .filter(Boolean).length;
+      expect(bodyWords).toBeGreaterThan(2000);
+    }
+  });
+
+  // M2 — empty/whitespace-only section after heading stripping is skipped
+  it('M2: drops empty-body H2 sections (no empty-section unit)', () => {
+    const md = '## Empty\n\n## Real\n\nReal body words here.';
+    const units = decompose(md, { source: 'x.pdf' });
+    expect(units).toHaveLength(1);
+    expect(units[0].title).toBe('Real');
+    // The "Empty" heading produced no unit at all
+    expect(units.some(u => u.title === 'Empty')).toBe(false);
+    expect(units.some(u => /## Empty/.test(u.content))).toBe(false);
+  });
+
+  it('M2: keeps legitimately short but NON-empty sections', () => {
+    // A 3-word body is short but real → must NOT be dropped
+    const md = '## Tiny\n\nthree word body';
+    const units = decompose(md, { source: 'x.pdf' });
+    expect(units).toHaveLength(1);
+    expect(units[0].title).toBe('Tiny');
+  });
+
+  // M1 — emptyable (punctuation-only) title → slug never bare `NN-`
+  it('M1: punctuation-only title falls back to NN-section-{num} slug', () => {
+    const md = '## !!!\n\nReal content words in the body here.';
+    const units = decompose(md, { source: 'x.pdf' });
+    expect(units).toHaveLength(1);
+    // slug must NOT be a bare "01-"; falls back to section-{num}
+    expect(units[0].slug).not.toMatch(/^\d{2}-$/);
+    expect(units[0].slug).toBe('01-section-1');
   });
 
   it('produces content including the section title', () => {
