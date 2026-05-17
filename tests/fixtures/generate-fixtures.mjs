@@ -194,6 +194,11 @@ async function generatePptx() {
 // ---------------------------------------------------------------------------
 // Run both generators
 // ---------------------------------------------------------------------------
-await generatePdf();
-await generatePptx();
-console.log('Fixtures generated successfully.');
+try {
+  await generatePdf();
+  await generatePptx();
+  console.log('Fixtures generated successfully.');
+} catch (err) {
+  console.error('Fixture generation failed:', err.message || err);
+  process.exit(1);
+}

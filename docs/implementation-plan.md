@@ -47,7 +47,8 @@ study-assistant/
 ├── templates/
 │   ├── registry.md             # Empty registry template
 │   ├── progress.md             # Empty progress template
-│   └── goals.md                # Empty goals template
+│   ├── goals.md                # Empty goals template
+│   └── active-session.md       # Empty active-session template
 ├── tests/
 │   ├── brain.test.js           # Brain directory operations tests
 │   ├── ingest.test.js          # Ingest spoke integration tests
@@ -58,7 +59,7 @@ study-assistant/
 │   └── fixtures/
 │       ├── sample.pdf          # Test PDF for ingest
 │       └── sample.pptx         # Test PPTX for ingest
-└── package.json                # Dependencies (pdf-parse, pptx-parser)
+└── package.json                # Dependencies (pdf-parse, officeparser)
 ```
 
 ---
@@ -73,7 +74,7 @@ study-assistant/
 1. Create directory structure as defined in §2
 2. Initialize `package.json` with dependencies:
    - `pdf-parse` — PDF text extraction
-   - `mammoth` or `officegen` — PPTX text extraction (evaluate which handles PPTX better)
+   - `officeparser` — unified PDF/PPTX/DOCX text + speaker-notes extraction (chosen in Task 1; replaces the earlier mammoth/officegen/pptx-parser notes)
    - `vitest` — test runner
 3. Create empty SKILL.md templates for hub and all spokes
 4. Create template files for registry.md, progress.md, goals.md, active-session.md

@@ -7,7 +7,7 @@ description: >
 
 # Learn Spoke
 
-> **Implementation status:** Placeholder — full learn logic implemented in Task 6.
+> **Implementation status:** Placeholder — full learn logic implemented in Task 7.
 
 This spoke handles the `/study learn <chapter>` workflow:
 1. Read progress.md to find the next unread unit.

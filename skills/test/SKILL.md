@@ -7,7 +7,7 @@ description: >
 
 # Test Spoke
 
-> **Implementation status:** Placeholder — full test logic implemented in Task 7.
+> **Implementation status:** Placeholder — full test logic implemented in Task 8.
 
 This spoke handles the `/study test <chapter>` workflow:
 1. Read all units for the chapter from the Brain directory.

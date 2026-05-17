@@ -8,7 +8,7 @@ description: >
 
 # Study Assistant Hub
 
-> **Implementation status:** Placeholder — full hub routing logic implemented in Task 5.
+> **Implementation status:** Placeholder — full hub routing logic implemented in Task 6.
 
 This skill is the `/study` entry point. On invocation it will:
 1. Read the active-session.md to detect any interrupted session.
