@@ -503,6 +503,104 @@ describe('renderUnitFile', () => {
     const rendered = renderUnitFile(unit, 2);
     expect(rendered).toMatch(/Unit 02/);
   });
+
+  it('emits optional ## Key Terms section (after ## Content) when keyTerms present', () => {
+    const unit = {
+      slug: '02-marketing-mix',
+      title: 'The Marketing Mix',
+      content: '### The Four Ps\n\nProduct, price, place, promotion.',
+      sourceRef: 'lecture.pdf:15-28',
+      keyTerms: ['marketing mix', '4Ps', 'value proposition'],
+    };
+    const rendered = renderUnitFile(unit, 2);
+    // Section header present
+    expect(rendered).toMatch(/## Key Terms/);
+    // Each term emitted as a bullet
+    expect(rendered).toMatch(/- marketing mix/);
+    expect(rendered).toMatch(/- 4Ps/);
+    expect(rendered).toMatch(/- value proposition/);
+    // §3.5 order: ## Key Terms comes AFTER ## Content
+    const contentIdx = rendered.indexOf('## Content');
+    const keyTermsIdx = rendered.indexOf('## Key Terms');
+    expect(contentIdx).toBeGreaterThanOrEqual(0);
+    expect(keyTermsIdx).toBeGreaterThan(contentIdx);
+    // LF-only
+    expect(rendered).not.toMatch(/\r/);
+  });
+
+  it('omits ## Key Terms header entirely when keyTerms absent', () => {
+    const unit = {
+      slug: '01-intro',
+      title: 'Introduction',
+      content: 'Some content.',
+      sourceRef: 'notes.pdf:1-5',
+    };
+    const rendered = renderUnitFile(unit, 1);
+    expect(rendered).not.toMatch(/## Key Terms/);
+  });
+
+  it('omits ## Key Terms header when keyTerms is an empty array', () => {
+    const unit = {
+      slug: '01-intro',
+      title: 'Introduction',
+      content: 'Some content.',
+      sourceRef: 'notes.pdf:1-5',
+      keyTerms: [],
+    };
+    const rendered = renderUnitFile(unit, 1);
+    expect(rendered).not.toMatch(/## Key Terms/);
+  });
+
+  it('omits ## Key Terms when keyTerms contains only blank strings', () => {
+    const unit = {
+      slug: '01-intro',
+      title: 'Introduction',
+      content: 'Some content.',
+      sourceRef: 'notes.pdf:1-5',
+      keyTerms: ['', '   '],
+    };
+    const rendered = renderUnitFile(unit, 1);
+    expect(rendered).not.toMatch(/## Key Terms/);
+  });
+});
+
+// ─── index ↔ unit-file Key Terms consistency ─────────────────────────────────
+
+describe('renderUnitFile ↔ generateUnitIndex Key Terms consistency', () => {
+  it('terms in the unit file match the Key Terms cell in the unit-index for the same unit', () => {
+    const keyTerms = ['marketing mix', '4Ps', 'value proposition'];
+    const unit = {
+      num: '02',
+      slug: '02-marketing-mix',
+      title: 'The Marketing Mix',
+      content: '### The Four Ps\n\nProduct, price, place, promotion.',
+      sourceRef: 'lecture.pdf:15-28',
+      headings: ['The Four Ps'],
+      keyTerms,
+      words: 6,
+      source: 'lecture.pdf:15-28',
+    };
+
+    // Unit file: extract the bullets under ## Key Terms
+    const rendered = renderUnitFile(unit, 2);
+    const ktSectionMatch = rendered.match(/## Key Terms\n([\s\S]*?)(?:\n## |\n*$)/);
+    expect(ktSectionMatch).not.toBeNull();
+    const unitFileTerms = ktSectionMatch[1]
+      .split('\n')
+      .map(l => l.replace(/^- /, '').trim())
+      .filter(Boolean);
+
+    // Unit index: parse back the Key Terms cell for this unit
+    const idx = generateUnitIndex('ch01-intro', [unit]);
+    const parsed = parseUnitIndex(idx);
+    expect(parsed.errors).toHaveLength(0);
+    const indexTerms = parsed.data.units[0].keyTerms;
+
+    // Both must be derived from the SAME keyTerms array → identical
+    expect(unitFileTerms).toEqual(keyTerms);
+    expect(indexTerms).toEqual(keyTerms);
+    expect(unitFileTerms).toEqual(indexTerms);
+  });
 });
 
 // ─── generateUnitIndex ────────────────────────────────────────────────────────
