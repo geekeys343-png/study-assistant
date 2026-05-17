@@ -52,10 +52,15 @@ release it. (If you call a mutator WITHOUT an `ownerId`, it acquires + releases
 its own lock for that single write — correct but not what you want for a
 multi-step session.)
 
-## Step 1 — Acquire the Brain lock
+## Step 1 — Acquire the Brain lock (ONCE, for the whole session)
 
-A study session is exclusive. Acquire the lock for this chapter via
-`lib/brain.js`:
+A study session is exclusive. The **entire** session runs under ONE held
+lock: acquire it here, thread its `ownerId` into `loadSession` and every
+mutator, and let `endSession` release it in a `finally`. There is **no
+unlocked write path** anywhere in this flow — `loadSession`'s §5.3 self-heal
+writes (recreate a missing progress.md, discard a dangling active-session,
+reset stale in-progress units, mark a missing unit file `error`) also run
+under this held lock.
 
 ```js
 import { acquireLock, releaseLock } from '../../lib/brain.js';
@@ -67,8 +72,8 @@ const lock = await acquireLock(basePath, 'learn', chapter);
   - "Another study session is active for {chapter}" → say: *"Another study
     session is active. Close it first."*
   - "Lock contention — try again in a moment" → relay that verbatim.
-- `lock.success === true` → keep `lock.ownerId`; you will pass it to every
-  mutating call and `endSession` will release it.
+- `lock.success === true` → keep `lock.ownerId`; pass it to `loadSession` and
+  every mutating call; `endSession` will release it.
 
 **The lock must always be released.** The single clean exit is
 `endSession(...)` (it releases in a `finally` on every path). If you abort
@@ -78,15 +83,27 @@ error, or the user bails before any unit), explicitly call
 
 ## Step 2 — Decide: resume or start fresh
 
-Call `loadSession` (read-only; it also self-heals the chapter per Spec §5.3 —
-recreates a missing progress.md, resets a stale in-progress unit, marks a
-missing unit file `error` and skips it, discards a dangling active-session):
+Call `loadSession`, **passing the `ownerId` you acquired in Step 1**:
 
 ```js
-const sess = await loadSession(basePath, chapterPath);
+const sess = await loadSession(basePath, chapterPath, lock.ownerId);
 ```
 
-Branch on `sess`:
+`loadSession` is read-only when no recovery is needed; if it must self-heal
+per Spec §5.3 (missing progress.md, dangling active-session, stale
+in-progress unit(s), missing unit file) it performs those writes **under the
+lock you hold** (it does NOT release it — `endSession` does). Because you
+already hold the lock, `loadSession` here will not be refused for lock
+contention.
+
+> If you ever call `loadSession` WITHOUT an `ownerId` and a heal is needed, it
+> self-acquires + releases its own lock for those writes, and on a lock-acquire
+> failure it returns a discriminable `{ ok:false, reason }` (same §5.3 wording
+> as Step 1) having written nothing. In the normal flow you always pass
+> `lock.ownerId`, so you will get a `LoadModel`. Defensively: if `sess.ok ===
+> false`, relay `sess.reason` and stop.
+
+Branch on `sess` (a `LoadModel`):
 
 ### 2a. `sess.mode === 'resume'` — an interrupted session exists
 
@@ -264,9 +281,11 @@ string (or null); `wrap.score` is `n/n`. Tell the user how they did.
 
 Then **ask: "Ready for the next unit, or stop here for today?"**
 
-- **Next unit** → loop back to **Step 2b** (`loadSession` again, or
-  `selectNextUnit` on fresh progress data) and repeat for the next unit. Keep
-  using the same `lock.ownerId`.
+- **Next unit** → loop back to **Step 2b**: call
+  `loadSession(basePath, chapterPath, lock.ownerId)` again (still passing the
+  SAME held `lock.ownerId`), or `selectNextUnit` on fresh progress data, and
+  repeat for the next unit. The lock stays held across the whole multi-unit
+  session — never re-acquire, never release between units.
 - **Stop** → go to **Step 6** as a **clean** exit (a unit just completed →
   there is no active-session.md; this is a clean unit boundary).
 
@@ -334,8 +353,11 @@ yourself after a successful `endSession`.
   `resumeSession` exactly, so the user lands on the identical question.
 - **Always** generate the question set BEFORE `startUnit` so it is persisted
   for deterministic mid-unit resume.
-- **Always** acquire the lock first; refuse if unavailable; ensure it is
-  released (via `endSession`, or `releaseLock` on an early abort).
+- **Always** acquire the lock ONCE first (Step 1); refuse if unavailable;
+  thread its `ownerId` into `loadSession` AND every mutator so the whole
+  session — including `loadSession`'s §5.3 self-heal — runs under that one
+  held lock; ensure it is released (via `endSession`, or `releaseLock` on an
+  early abort). **No state-mutating write may ever occur outside the lock.**
 - **Source fidelity is absolute** — explain and quiz ONLY from the unit file;
   flag ambiguity, never resolve it with outside knowledge.
 - `progress.md` is updated **immediately at each unit wrap** by `completeUnit`,

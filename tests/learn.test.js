@@ -1188,3 +1188,207 @@ describe('source fidelity against a real ingested unit file (AC-07)', () => {
     );
   });
 });
+
+// ─── 17. loadSession concurrency / lock contract (AC-25, AC-29, Design §3.4) ─
+
+describe('loadSession §5.3 self-heal is lock-protected (AC-25 / AC-29)', () => {
+  it('CONCURRENCY REGRESSION: two concurrent loadSession on a heal path never crash and never corrupt progress.md', async () => {
+    // The defect: an unlocked self-heal write lets two concurrent loadSession
+    // collide on writeMarkdownAtomic's shared `${path}.tmp` → one rethrows
+    // ENOENT out of loadSession and a window leaves progress.md absent.
+    // With the heal lock-serialized this must be 0 crashes / 0 corruption.
+    const ITER = 8; // single-fork; the prior repro was ~45% so this is ample
+    for (let i = 0; i < ITER; i++) {
+      await ingestPdf();
+      // Force a heal: delete progress.md (the §5.3 "missing → recreate" path,
+      // the simplest blind-recreate that the review reproduced crashing).
+      await fsp.rm(resolvePath(chapterDir(), 'progress.md'), { force: true });
+      expect(
+        await exists(resolvePath(chapterDir(), 'progress.md')),
+      ).toBe(false);
+
+      // Fire two loadSession as close to concurrent as the runtime allows,
+      // neither holding a pre-acquired lock.
+      const settled = await Promise.allSettled([
+        loadSession(brainPath, chapterDir()),
+        loadSession(brainPath, chapterDir()),
+      ]);
+
+      // NEITHER call throws an unhandled error.
+      for (const s of settled) {
+        expect(s.status).toBe('fulfilled');
+      }
+      const results = settled.map((s) => s.value);
+
+      // Each result is either a valid LoadModel OR the discriminable
+      // lock-contention refusal — never a crash, never undefined.
+      let healedOk = 0;
+      for (const r of results) {
+        if (r && r.ok === false) {
+          expect(r.reason).toMatch(/session is active|lock contention/i);
+        } else {
+          expect(r).toBeTruthy();
+          expect(r.mode).toBe('fresh');
+          expect(r.nextUnit).toBe(SLUGS[0]);
+          healedOk++;
+        }
+      }
+      // At least one call observed a healed chapter (the heal happened once,
+      // under the lock; the other either also saw the healed state or was
+      // refused — both safe).
+      expect(healedOk).toBeGreaterThanOrEqual(1);
+
+      // progress.md EXISTS afterward and parses with ZERO errors (no data
+      // loss, no garbled half-write).
+      expect(
+        await exists(resolvePath(chapterDir(), 'progress.md')),
+      ).toBe(true);
+      const reparsed = parseProgress(
+        await readMarkdown(resolvePath(chapterDir(), 'progress.md')),
+      );
+      expect(reparsed.errors).toEqual([]);
+      expect(reparsed.data.units.map((u) => u.slug)).toEqual(SLUGS);
+
+      await fsp.rm(tmpRoot, { recursive: true, force: true });
+      tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'learn-test-'));
+      brainPath = path.join(tmpRoot, 'Brain');
+      inbox = path.join(tmpRoot, 'inbox');
+      await fsp.mkdir(inbox, { recursive: true });
+    }
+  });
+
+  it('HELD-LOCK CONTENTION: loadSession needing a heal, no ownerId, foreign lock held → {ok:false} and ZERO writes', async () => {
+    await ingestPdf();
+    // Snapshot what must NOT change while the foreign lock is held.
+    await fsp.rm(resolvePath(chapterDir(), 'progress.md'), { force: true });
+
+    // A foreign session holds a FRESH brain.lock.
+    const other = await acquireLock(brainPath, 'test', CHAPTER);
+    expect(other.success).toBe(true);
+
+    // loadSession (no ownerId) needs the §5.3 progress-recreate heal but
+    // cannot get the lock → discriminable refusal, NO writes.
+    const r = await loadSession(brainPath, chapterDir());
+    expect(r).toBeTruthy();
+    expect(r.ok).toBe(false);
+    expect(r.reason).toMatch(/another (study )?session is active|lock contention/i);
+
+    // progress.md was NOT created; the foreign lock is preserved.
+    expect(
+      await exists(resolvePath(chapterDir(), 'progress.md')),
+    ).toBe(false);
+    expect(await exists(resolvePath(brainPath, 'brain.lock'))).toBe(true);
+
+    await releaseLock(brainPath, other.ownerId);
+  });
+
+  it('CALLER-OWNERID: loadSession with the lock already held heals under it, no re-acquire, no release', async () => {
+    await ingestPdf();
+    await fsp.rm(resolvePath(chapterDir(), 'progress.md'), { force: true });
+
+    // Caller acquires the lock ONCE (the normal SKILL.md flow) and threads
+    // ownerId into loadSession.
+    const lock = await acquireLock(brainPath, 'learn', CHAPTER);
+    expect(lock.success).toBe(true);
+
+    const sess = await loadSession(brainPath, chapterDir(), lock.ownerId);
+    // Heal ran under the held lock → a valid LoadModel (NOT a refusal).
+    expect(sess.ok).not.toBe(false);
+    expect(sess.mode).toBe('fresh');
+    expect(sess.nextUnit).toBe(SLUGS[0]);
+    expect(
+      await exists(resolvePath(chapterDir(), 'progress.md')),
+    ).toBe(true);
+
+    // loadSession did NOT release the caller's lock (no self-deadlock, lock
+    // still held) → a subsequent mutator under the SAME ownerId still works.
+    const start = await startUnit(
+      brainPath,
+      chapterDir(),
+      CHAPTER,
+      sess.nextUnit,
+      sampleQuestions(),
+      lock.ownerId,
+    );
+    expect(start.ok).toBe(true);
+
+    // And endSession (the single clean exit) releases it in finally.
+    const end = await endSession(
+      brainPath,
+      chapterDir(),
+      { date: '2026-05-17', chapter: CHAPTER, unitsCovered: [] },
+      lock.ownerId,
+    );
+    expect(end.ok).toBe(true);
+    expect(await exists(resolvePath(brainPath, 'brain.lock'))).toBe(false);
+    const again = await acquireLock(brainPath, 'learn', CHAPTER);
+    expect(again.success).toBe(true);
+    await releaseLock(brainPath, again.ownerId);
+  });
+
+  it('MULTI-STALE: every stale in-progress unit (no active-session) resets to pending in ONE load', async () => {
+    await ingestPdf();
+    let content = await readMarkdown(resolvePath(chapterDir(), 'progress.md'));
+    const { updateUnitStatus } = await import('../lib/progress.js');
+    // TWO stale in-progress units, no active-session.md.
+    content = updateUnitStatus(content, SLUGS[0], 'in-progress', '2026-05-17');
+    content = updateUnitStatus(content, SLUGS[1], 'in-progress', '2026-05-17');
+    await writeMarkdownAtomic(
+      resolvePath(chapterDir(), 'progress.md'),
+      content,
+    );
+    expect(
+      await exists(resolvePath(chapterDir(), 'active-session.md')),
+    ).toBe(false);
+
+    const sess = await loadSession(brainPath, chapterDir());
+    expect(sess.mode).toBe('fresh');
+    // BOTH stale in-progress units are now pending after a SINGLE load
+    // (§3.2: every stale in-progress resets, not just the first).
+    const prog = await readProgress();
+    expect(findUnit(prog, SLUGS[0]).status).toBe('pending');
+    expect(findUnit(prog, SLUGS[1]).status).toBe('pending');
+    expect(sess.nextUnit).toBe(SLUGS[0]);
+  });
+
+  it('READ-ONLY PATH: no heal needed → loadSession takes NO lock (with or without ownerId)', async () => {
+    await ingestPdf(); // fresh ingest → progress.md present, all pending, no
+    // active-session, no stale in-progress, every unit file present → the
+    // decision is purely read-only.
+
+    // (a) without ownerId: must NOT acquire the lock (no brain.lock created).
+    const s1 = await loadSession(brainPath, chapterDir());
+    expect(s1.ok).not.toBe(false);
+    expect(s1.mode).toBe('fresh');
+    expect(s1.nextUnit).toBe(SLUGS[0]);
+    expect(await exists(resolvePath(brainPath, 'brain.lock'))).toBe(false);
+
+    // (b) a concurrent foreign lock does NOT block the read-only path.
+    const other = await acquireLock(brainPath, 'test', CHAPTER);
+    expect(other.success).toBe(true);
+    const s2 = await loadSession(brainPath, chapterDir());
+    expect(s2.ok).not.toBe(false); // read-only ⇒ NOT refused even though
+    expect(s2.mode).toBe('fresh'); // a foreign lock is held
+    expect(s2.nextUnit).toBe(SLUGS[0]);
+    await releaseLock(brainPath, other.ownerId);
+
+    // (c) a valid (fresh) resume is also a pure read — not refused under a
+    // foreign lock.
+    const l = await acquireLock(brainPath, 'learn', CHAPTER);
+    await startUnit(
+      brainPath,
+      chapterDir(),
+      CHAPTER,
+      SLUGS[0],
+      sampleQuestions(),
+      l.ownerId,
+    );
+    await releaseLock(brainPath, l.ownerId);
+    const other2 = await acquireLock(brainPath, 'test', CHAPTER);
+    const s3 = await loadSession(brainPath, chapterDir());
+    expect(s3.ok).not.toBe(false);
+    expect(s3.mode).toBe('resume');
+    expect(s3.activeSession.unit).toBe(SLUGS[0]);
+    await releaseLock(brainPath, other2.ownerId);
+  });
+});
