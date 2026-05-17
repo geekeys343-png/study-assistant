@@ -1,0 +1,21 @@
+# Runtime directories — never commit the Brain or ingest staging
+Brain/
+.importing/
+.backup-*/
+
+# Node
+node_modules/
+
+# Temporary files
+*.tmp
+*.temp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo

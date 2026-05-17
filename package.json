@@ -1,0 +1,19 @@
+{
+  "name": "study-assistant",
+  "version": "1.0.0",
+  "description": "Study Assistant Claude Code skill system — hub + ingest/learn/test spokes",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "generate-fixtures": "node tests/fixtures/generate-fixtures.mjs"
+  },
+  "dependencies": {
+    "officeparser": "^4.1.1",
+    "pdf-parse": "^1.1.1"
+  },
+  "devDependencies": {
+    "pdfkit": "^0.15.2",
+    "pptxgenjs": "^3.12.0",
+    "vitest": "^2.1.8"
+  }
+}
