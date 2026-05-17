@@ -232,6 +232,17 @@ describe('conversion-failed (I3 library-throw containment)', () => {
       await unlink(tmp).catch(() => {});
     }
   });
+
+  it('convertFile(<missing>.pdf) throws ConversionError code=conversion-failed (no raw ENOENT escapes)', async () => {
+    const missing = path.join(FIXTURES, '__definitely_missing__.pdf');
+    let err;
+    try { await convertFile(missing); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ConversionError);
+    expect(err.code).toBe('conversion-failed');
+    // The raw fs error must NOT escape unwrapped
+    expect(err.code).not.toBe('ENOENT');
+    expect(err.message).toMatch(/Failed to parse PDF/i);
+  });
 });
 
 // ─── validatePdf ─────────────────────────────────────────────────────────────
@@ -240,6 +251,22 @@ describe('validatePdf', () => {
   it('returns { ok: true } for valid sample.pdf', async () => {
     const result = await validatePdf(SAMPLE_PDF);
     expect(result.ok).toBe(true);
+  });
+
+  it('returns { ok:false, code:file-unreadable } for a missing file and does NOT throw', async () => {
+    const missing = path.join(FIXTURES, '__definitely_missing__.pdf');
+    let threw = false;
+    let result;
+    try {
+      result = await validatePdf(missing);
+    } catch {
+      threw = true;
+    }
+    // validate* contract: never throws
+    expect(threw).toBe(false);
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('file-unreadable');
+    expect(result.reason).toMatch(/Cannot read file/i);
   });
 
   it('rejects encrypted PDF with code encrypted-pdf', async () => {
