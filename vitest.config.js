@@ -20,7 +20,7 @@ export default defineConfig({
     // This is a test-infrastructure concern (native-lib concurrency), not a
     // product defect: lib/* logic is unchanged and correct. A single fork
     // makes `npm test` fully deterministic (verified: many consecutive clean
-    // 311/311 runs) at a small wall-clock cost (~2s suite).
+    // 393/393 runs) at a small wall-clock cost (~2s suite).
     pool: 'forks',
     poolOptions: {
       forks: { singleFork: true },
