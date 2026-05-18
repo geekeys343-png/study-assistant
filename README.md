@@ -66,6 +66,87 @@ clear list: a few pieces left, two topics to firm up, one rehearsal to pass.
 
 ---
 
+## Setting up on your laptop (Windows)
+
+You need three things installed. This takes about 5 minutes.
+
+### Step 1 — Install Node.js (if you don't have it)
+
+1. Go to https://nodejs.org
+2. Download the **LTS** version (the big green button)
+3. Run the installer, click Next through everything
+4. Open a terminal (press `Win + R`, type `cmd`, press Enter) and type:
+   ```
+   node --version
+   ```
+   If you see a version number (like `v20.x.x`), you're good.
+
+### Step 2 — Install Claude Code
+
+1. In the same terminal, type:
+   ```
+   npm install -g @anthropic-ai/claude-code
+   ```
+2. Once it finishes, type:
+   ```
+   claude --version
+   ```
+   You should see a version number.
+
+### Step 3 — Set up the study assistant
+
+1. Open a terminal and navigate to where you want your study folder:
+   ```
+   cd D:\AI\habiba\study assistant
+   ```
+   (Or wherever you cloned/downloaded this folder)
+
+2. Install the dependencies:
+   ```
+   npm install
+   ```
+
+3. Start Claude Code:
+   ```
+   claude
+   ```
+
+4. Type `/study` and press Enter.
+
+That's it. The first time you run `/study`, it will ask you to name your study
+companion, pick a personality, and set your preferences. After that, every time
+you come back, just type `/study` and you're studying.
+
+### What you'll need each time
+
+1. Open a terminal
+2. `cd` to the study assistant folder
+3. Type `claude`
+4. Type `/study`
+
+Your companion remembers everything — where you left off, what you got wrong,
+how many days you've been studying in a row. Just show up.
+
+---
+
+## Using it on your phone
+
+The Claude mobile app (iOS/Android) supports conversations but not Claude Code
+skills directly. Here's how to study from your phone:
+
+1. **Open the Claude app** on your phone
+2. **Start a new conversation**
+3. Tell it: "I want to study. My study assistant is on my laptop at
+   `D:\AI\habiba\study assistant`. Can you help me review?"
+4. For full skill features (file ingestion, tracked progress, tests), use the
+   laptop. The phone is good for quick review conversations.
+
+**Pro tip:** Your study data lives in the `Brain/` folder. If you sync that
+folder (OneDrive, Google Drive, etc.), you can access your notes from anywhere.
+The actual skill needs Claude Code on a computer to run.
+
+---
+
 ## Getting started, in plain terms
 
 1. **Hand it your files.** Drop in your lecture slides or PowerPoint notes and say
@@ -80,3 +161,34 @@ clear list: a few pieces left, two topics to firm up, one rehearsal to pass.
 
 That's it. No accounts, no internet, no setup ritual — just your material, turned
 into a plan you can actually follow.
+
+---
+
+## Personality — your study companion
+
+The first time you run `/study`, you'll create your study companion:
+
+- **Give it a name** — whatever you want to call it
+- **Pick a personality** — playful, sarcastic, encouraging, tough love, dramatic,
+  or chill. Pick 2-3 traits that match your energy.
+- **Choose a nickname** — what you want to hear when you nail a question
+
+From that point on, every message has personality. It celebrates when you're
+crushing it, teases when you mess up, and gets dramatic at milestones. The longer
+you study with it, the more behaviors unlock — inside jokes, streak celebrations,
+comeback reactions when you've been away.
+
+You can change any of this anytime by saying "edit profile" during a study session.
+
+---
+
+## What's under the hood
+
+- **Spaced repetition** — concepts you're forgetting come back at the right time
+- **Feynman technique** — sometimes it asks YOU to explain things
+- **Interleaving** — tests mix topics instead of going chapter by chapter
+- **Pomodoro breaks** — it nudges you to take breaks at your chosen interval
+- **Streak tracking** — consecutive study days unlock new companion behaviors
+
+All of this runs silently. You don't need to configure or think about it — your
+companion just does it.
