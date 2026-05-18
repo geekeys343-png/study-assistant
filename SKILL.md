@@ -24,6 +24,50 @@ here, and never write into the Brain yourself except through `lib/hub.js`'s
 The Brain root is `./Brain/` relative to the session working directory
 (Spec §6). Pass that path as `basePath` to every `lib/hub.js` call.
 
+## Step 0 — Profile check (personality)
+
+After `buildDashboard` returns, check `model.profileError` before rendering:
+
+- **`'missing'`** — the user has no `profile.md` yet. Run the onboarding flow
+  (see below). For a **v1 migration** (registry.md exists): *"I've got a new
+  feature — I can be your study companion now. Quick setup, or skip?"* For a
+  **fresh Brain** (no registry): *"Hey! I'm about to become your study partner.
+  Give me a name."*
+
+- **`'parse-error'`** — the profile is corrupt. Offer three choices:
+  *"Your profile seems corrupted. Reset to defaults, set up again, or skip?"*
+  - **Reset** → call `saveProfile(basePath, DEFAULT_PROFILE)`, re-run
+    `buildDashboard`, proceed.
+  - **Set up again** → delete the corrupt `profile.md`, run onboarding.
+  - **Skip** → proceed with v1 dashboard (no personality).
+
+- **`null`** — no error (profile loaded, or was skipped). Proceed normally.
+
+### Onboarding flow (when profileError === 'missing')
+
+```js
+import { saveProfile, DEFAULT_PROFILE, VALID_TRAITS, VALID_TECHNIQUES,
+         getToneContext } from './lib/personality.js';
+```
+
+1. Ask for **agent name** (1-30 characters, no `/\:*?"<>|`). Validate and
+   re-ask if invalid.
+2. Ask for **user nickname** (same constraints).
+3. Present the **trait menu** — user picks 1-3 from: Playful & Flirty
+   (`playful-flirty`), Sarcastic & Funny (`sarcastic-funny`), Encouraging &
+   Warm (`encouraging`), Tough Love Coach (`tough-love`), Dramatic & Extra
+   (`dramatic-extra`), Chill & Calm (`chill-calm`).
+4. **Study preferences**: break interval (15/25/45 min), session max (60/90/120
+   min).
+5. **Technique opt-in**: "All on" or pick from `VALID_TECHNIQUES`.
+6. Build the profile object and call `saveProfile(basePath, profile)`.
+7. Reintroduce in character using `getToneContext(profile, 'greeting')`.
+8. Continue to the normal dashboard flow (Step 1).
+
+**Skip shortcut**: if the user says *"just let me study"* or *"skip"*, call
+`saveProfile(basePath, DEFAULT_PROFILE)`, confirm defaults were applied, and
+proceed.
+
 ## Step 1 — Build and show the dashboard
 
 ```js
@@ -89,6 +133,8 @@ but not registered is invisible — never route to it). Branch on
 | `resume`        | Route to the **Learn** spoke with the active-session context.      |
 | `new-goal`      | Run the goal-create flow (Step 4).                                 |
 | `manage-goals`  | Run the goal-management flow (Step 5).                              |
+| `review`        | Route to **Learn** with `mode: 'review'` + `model.reviewsDue`.    |
+| `edit-profile`  | Run the profile-edit flow (Step 7).                                |
 | `unknown`       | Tell the user you did not understand; re-show the menu briefly.    |
 
 For a bare number the user types, `parseIntent` resolves it against the
@@ -180,6 +226,22 @@ This scans the Brain and re-registers **only** chapters that have real content
 On `res.ok === true` rebuild and show the dashboard (the real chapters
 reappear); `chaptersRecovered` says how many were restored. On
 `res.ok === false` relay `res.reason` (a lock message) and do not retry.
+
+## Step 7 — Profile-edit flow ("edit-profile")
+
+When `parseIntent` returns `action === 'edit-profile'`:
+
+1. Load the current profile with `loadProfile(basePath)`. If missing or
+   corrupt, offer to set up from scratch (run onboarding, Step 0).
+2. Show the current settings: agent name, user nickname, traits, study
+   preferences, enabled/disabled techniques.
+3. Ask which field(s) to change. Accept changes one at a time. Validate each
+   (same rules as onboarding: name 1-30 chars, traits from `VALID_TRAITS`,
+   techniques from `VALID_TECHNIQUES`).
+4. Merge changes into the existing profile object.
+5. Save via `saveProfile(basePath, updatedProfile)`.
+6. Confirm the change and show the updated greeting via
+   `getToneContext(updatedProfile, 'greeting')`.
 
 ## Invariants you must respect
 

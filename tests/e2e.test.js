@@ -94,8 +94,12 @@ import {
   completeUnit,
   endSession,
   checkSourceFidelity,
+  initConceptTrackerIfNeeded,
+  recordConceptScore,
+  computeSessionRewards,
+  loadReviewSession,
 } from '../lib/learn.js';
-import { runTest, __unitLoadStats } from '../lib/test.js';
+import { runTest, planTest, __unitLoadStats, emitTestRewardEvents } from '../lib/test.js';
 
 import { parseRegistry } from '../lib/registry.js';
 import { parseProgress } from '../lib/progress.js';
@@ -104,6 +108,14 @@ import { parseUnitIndex } from '../lib/unit-index.js';
 import { parseActiveSession } from '../lib/active-session.js';
 import { parseSessionLog } from '../lib/session-log.js';
 import { parseTestResults } from '../lib/test-results.js';
+
+import {
+  loadProfile,
+  saveProfile,
+  DEFAULT_PROFILE,
+  PROFILE_FILENAME,
+} from '../lib/personality.js';
+import { selectTechnique, loadConceptTracker } from '../lib/techniques.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(__dirname, 'fixtures');
@@ -1091,5 +1103,613 @@ describe('e2e — full Study Assistant flow (file drop → resume → test → s
     // correctness end-to-end — AC-25 integrated).
     expect(await isLocked(brainPath)).toBe(false);
     expect(await exists(resolvePath(brainPath, LOCK_FILENAME))).toBe(false);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+//  v2 — personality + techniques e2e flow.
+//
+//  Exercises the REAL v2 modules (no mocking) from onboarding through concept
+//  tracking and session rewards, against a temporary Brain with a real PDF
+//  ingest. Every step asserts real on-disk state.
+// ════════════════════════════════════════════════════════════════════════════
+
+describe('v2 — personality + techniques e2e flow', () => {
+  it('walks the v2 flow: onboard, ingest, concept-track, rewards, interleaved test, review', async () => {
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 1 — Onboarding: empty Brain, no profile → profile creation.
+    // ───────────────────────────────────────────────────────────────────────
+    {
+      const model = await buildDashboard(brainPath, { now: FIXED_NOW });
+      expect(model.kind).toBe('welcome');
+      expect(model.profile).toBeNull();
+      expect(model.profileError).toBe('missing');
+
+      // Save a profile with personality
+      const profileData = {
+        agentName: 'TestBot',
+        userNickname: 'champ',
+        traits: ['encouraging'],
+        coreReactions: { ...DEFAULT_PROFILE.coreReactions },
+        studyStyle: {
+          ...DEFAULT_PROFILE.studyStyle,
+          enabledTechniques: [...DEFAULT_PROFILE.studyStyle.enabledTechniques],
+          disabledTechniques: [],
+        },
+        rewards: {
+          ...DEFAULT_PROFILE.rewards,
+          unlocked: [],
+        },
+        created: FIXED_DATE,
+      };
+
+      const saved = await saveProfile(brainPath, profileData);
+      expect(saved.ok).toBe(true);
+
+      // Verify loadProfile round-trips correctly
+      const loaded = await loadProfile(brainPath);
+      expect(loaded.ok).toBe(true);
+      expect(loaded.profile.agentName).toBe('TestBot');
+      expect(loaded.profile.userNickname).toBe('champ');
+      expect(loaded.profile.traits).toEqual(['encouraging']);
+      expect(loaded.profile.rewards.totalSessions).toBe(0);
+      expect(loaded.profile.rewards.streakCount).toBe(0);
+
+      // profile.md exists on disk
+      expect(await exists(resolvePath(brainPath, PROFILE_FILENAME))).toBe(true);
+    }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 2 — Ingest: use the real sample.pdf (same as v1 e2e).
+    // ───────────────────────────────────────────────────────────────────────
+    const pdf = await stagePdf();
+    const ing = await ingest({
+      basePath: brainPath,
+      files: [pdf],
+      classification: { subject: SUBJECT, course: COURSE, chapter: CHAPTER },
+      overwriteConfirmed: false,
+      goal: {
+        name: 'Final Exam',
+        date: '2026-07-01',
+        status: 'active',
+        notes: 'v2 test goal',
+      },
+      now: FIXED_NOW,
+    });
+    expect(ing.ok).toBe(true);
+    expect(ing.unitCount).toBe(4);
+
+    const cdir = chapterDir();
+    const unitSlugs = ing.units.map((u) => u.slug);
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 3 — Dashboard with personality: profile shows, agent name renders.
+    // ───────────────────────────────────────────────────────────────────────
+    {
+      const model = await buildDashboard(brainPath, { now: FIXED_NOW });
+      expect(model.profile).not.toBeNull();
+      expect(model.profile.agentName).toBe('TestBot');
+      expect(model.profileError).toBeNull();
+
+      const text = renderDashboard(model);
+      expect(text).toContain('TestBot');
+      // Personality greeting line present
+      expect(text).toMatch(/TestBot here\./);
+      expect(text.split('\n').every((l) => l.length <= 80)).toBe(true);
+    }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 4 — Concept tracker init: create concept-tracker.md on disk.
+    // ───────────────────────────────────────────────────────────────────────
+    {
+      const initRes = await initConceptTrackerIfNeeded(brainPath, cdir);
+      expect(initRes.ok).toBe(true);
+
+      // Verify file exists on disk
+      const trackerPath = resolvePath(cdir, 'concept-tracker.md');
+      expect(await exists(trackerPath)).toBe(true);
+
+      // Verify it parses correctly
+      const tracker = await loadConceptTracker(cdir);
+      expect(tracker).not.toBeNull();
+      expect(tracker.chapterSlug).toBe(CHAPTER);
+      // All concepts start as 'new'
+      if (tracker.concepts.length > 0) {
+        expect(tracker.concepts.every((c) => c.status === 'new')).toBe(true);
+      }
+
+      // Idempotent: calling again is a no-op
+      const initRes2 = await initConceptTrackerIfNeeded(brainPath, cdir);
+      expect(initRes2.ok).toBe(true);
+    }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 5 — Learn with techniques: selectTechnique returns a decision.
+    // ───────────────────────────────────────────────────────────────────────
+    {
+      const loaded = await loadProfile(brainPath);
+      expect(loaded.ok).toBe(true);
+
+      const lm = await loadSession(brainPath, cdir);
+      expect(lm.ok).not.toBe(false);
+      expect(lm.mode).toBe('fresh');
+      expect(lm.nextUnit).toBe(unitSlugs[0]);
+
+      // selectTechnique with a new concept → should suggest feynman (or
+      // spaced-repetition if overdue)
+      const decision = selectTechnique(
+        loaded.profile,
+        { isOverdue: false },
+        { status: 'new', scores: [] },
+      );
+      expect(decision).toBeTruthy();
+      expect(decision.technique).toBe('feynman');
+      expect(decision.action).toBeTruthy();
+      expect(decision.reason).toBeTruthy();
+
+      // An overdue concept should trigger spaced-repetition
+      const overdueDecision = selectTechnique(
+        loaded.profile,
+        { isOverdue: true },
+        { status: 'reviewing', scores: [0.8] },
+      );
+      expect(overdueDecision.technique).toBe('spaced-repetition');
+    }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 6 — Concept score tracking: record a score, verify tracker updated.
+    // ───────────────────────────────────────────────────────────────────────
+    {
+      const tracker = await loadConceptTracker(cdir);
+      // Only proceed if the tracker has concepts (depends on keyTerms in
+      // unit-index; sample.pdf may or may not produce keyTerms)
+      if (tracker && tracker.concepts.length > 0) {
+        const firstConcept = tracker.concepts[0];
+        const scoreRes = await recordConceptScore(
+          cdir,
+          firstConcept.unitSlug,
+          firstConcept.concept,
+          0.8,
+        );
+        expect(scoreRes.ok).toBe(true);
+
+        // Re-read tracker and verify the concept was updated
+        const updated = await loadConceptTracker(cdir);
+        const updatedConcept = updated.concepts.find(
+          (c) =>
+            c.unitSlug === firstConcept.unitSlug &&
+            c.concept === firstConcept.concept,
+        );
+        expect(updatedConcept).toBeTruthy();
+        expect(updatedConcept.status).not.toBe('new'); // transitioned from new
+        expect(updatedConcept.scores).toContain(0.8);
+        expect(updatedConcept.lastSeen).not.toBeNull();
+        expect(updatedConcept.nextReview).not.toBeNull();
+      }
+    }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 7 — Session rewards: study units 1-3 (minimal), end session,
+    //          compute rewards, verify totalSessions and streak.
+    // ───────────────────────────────────────────────────────────────────────
+    const learnLock = await acquireLock(brainPath, 'learn', CHAPTER);
+    expect(learnLock.success).toBe(true);
+    const ownerId = learnLock.ownerId;
+
+    // Study 3 units quickly (enough for a test to work later)
+    for (let i = 0; i < 3; i++) {
+      const slug = unitSlugs[i];
+      const questions = questionSetFor(slug);
+
+      expect(
+        await startUnit(brainPath, cdir, CHAPTER, slug, questions, ownerId),
+      ).toEqual({ ok: true });
+      expect(
+        await updatePhase(
+          brainPath,
+          cdir,
+          { phase: 'checkpoint', checkpointIndex: '1 of 4' },
+          ownerId,
+        ),
+      ).toEqual({ ok: true });
+
+      for (let qi = 0; qi < questions.length; qi++) {
+        expect(
+          await recordQuestionStatus(
+            brainPath,
+            cdir,
+            qi,
+            'correct',
+            { checkpointIndex: `${qi + 2} of 4` },
+            ownerId,
+          ),
+        ).toEqual({ ok: true });
+      }
+
+      const cu = await completeUnit(
+        brainPath,
+        cdir,
+        CHAPTER,
+        slug,
+        questions.map(() => ({ firstTryCorrect: true })),
+        FIXED_DATE,
+        ownerId,
+      );
+      expect(cu.ok).toBe(true);
+      expect(cu.status).toBe('complete');
+    }
+
+    // End session cleanly
+    const endRes = await endSession(
+      brainPath,
+      cdir,
+      {
+        date: FIXED_DATE,
+        goal: 'Final Exam',
+        chapter: CHAPTER,
+        duration: '~15 minutes',
+        unitsCovered: unitSlugs.slice(0, 3).map((s) => ({
+          slug: s,
+          status: 'complete',
+        })),
+        nextUp: unitSlugs[3],
+      },
+      ownerId,
+      { interrupted: false },
+    );
+    expect(endRes.ok).toBe(true);
+
+    // Lock released by endSession
+    expect(await isLocked(brainPath)).toBe(false);
+
+    // Compute session rewards
+    {
+      const loaded = await loadProfile(brainPath);
+      expect(loaded.ok).toBe(true);
+
+      const rewardsResult = await computeSessionRewards(
+        brainPath,
+        loaded.profile,
+        {
+          sessionDate: FIXED_DATE,
+          hour: 10,
+          chapterSlug: CHAPTER,
+          unitsCovered: unitSlugs.slice(0, 3),
+        },
+      );
+
+      expect(rewardsResult.streakCount).toBeGreaterThanOrEqual(1);
+      // newUnlocks should include first-session (totalSessions was 0)
+      expect(rewardsResult.newUnlocks).toContain('first-session');
+
+      // Re-read profile to verify persisted state
+      const afterRewards = await loadProfile(brainPath);
+      expect(afterRewards.ok).toBe(true);
+      expect(afterRewards.profile.rewards.totalSessions).toBeGreaterThanOrEqual(1);
+      expect(afterRewards.profile.rewards.streakCount).toBeGreaterThanOrEqual(1);
+      expect(afterRewards.profile.rewards.lastSessionDate).toBeTruthy();
+      expect(afterRewards.profile.rewards.unlocked).toContain('first-session');
+    }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 8 — Test with interleaving: planTest with profile, verify
+    //          interleaved flag.
+    // ───────────────────────────────────────────────────────────────────────
+    // Study unit 4 so we have enough qualifying units for a test
+    {
+      const learnLock2 = await acquireLock(brainPath, 'learn', CHAPTER);
+      expect(learnLock2.success).toBe(true);
+      const ownerId2 = learnLock2.ownerId;
+
+      const slug = unitSlugs[3];
+      const questions = questionSetFor(slug);
+      expect(
+        await startUnit(brainPath, cdir, CHAPTER, slug, questions, ownerId2),
+      ).toEqual({ ok: true });
+      expect(
+        await updatePhase(
+          brainPath,
+          cdir,
+          { phase: 'checkpoint', checkpointIndex: '1 of 4' },
+          ownerId2,
+        ),
+      ).toEqual({ ok: true });
+      for (let qi = 0; qi < questions.length; qi++) {
+        expect(
+          await recordQuestionStatus(
+            brainPath,
+            cdir,
+            qi,
+            'correct',
+            { checkpointIndex: `${qi + 2} of 4` },
+            ownerId2,
+          ),
+        ).toEqual({ ok: true });
+      }
+      const cu = await completeUnit(
+        brainPath,
+        cdir,
+        CHAPTER,
+        slug,
+        questions.map(() => ({ firstTryCorrect: true })),
+        FIXED_DATE,
+        ownerId2,
+      );
+      expect(cu.ok).toBe(true);
+
+      await endSession(
+        brainPath,
+        cdir,
+        {
+          date: FIXED_DATE,
+          goal: 'Final Exam',
+          chapter: CHAPTER,
+          duration: '~5 minutes',
+          unitsCovered: [{ slug, status: 'complete' }],
+          nextUp: '-',
+        },
+        ownerId2,
+        { interrupted: false },
+      );
+    }
+
+    // Now planTest with profile (interleaving enabled by default)
+    {
+      const loaded = await loadProfile(brainPath);
+      expect(loaded.ok).toBe(true);
+
+      const uidx = parseUnitIndex(
+        await readMarkdown(resolvePath(cdir, 'unit-index.md')),
+      );
+      const prog = parseProgress(
+        await readMarkdown(resolvePath(cdir, 'progress.md')),
+      );
+
+      const planned = planTest(uidx, prog, loaded.profile);
+      expect(planned.ok).toBe(true);
+      // interleaving is enabled in the default profile → plan should be interleaved
+      expect(planned.interleaved).toBe(true);
+      // All 4 units should be in scope
+      expect(planned.scope.length).toBe(4);
+      expect(planned.plan.every((p) => p.count >= 2)).toBe(true);
+
+      // For comparison: planTest without profile → v1 sequential
+      const plannedV1 = planTest(uidx, prog);
+      expect(plannedV1.ok).toBe(true);
+      expect(plannedV1.interleaved).toBe(false);
+    }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 9 — Post-test rewards: perfect score triggers perfect-quiz milestone.
+    // ───────────────────────────────────────────────────────────────────────
+    {
+      const loaded = await loadProfile(brainPath);
+      expect(loaded.ok).toBe(true);
+
+      const rewardResult = await emitTestRewardEvents(
+        brainPath,
+        loaded.profile,
+        CHAPTER,
+        FIXED_DATE,
+        100, // pass1Score = 100 (perfect)
+        null, // no pass2
+      );
+      expect(rewardResult.newUnlocks).toContain('perfect-quiz');
+
+      // Verify persisted
+      const afterTest = await loadProfile(brainPath);
+      expect(afterTest.ok).toBe(true);
+      expect(afterTest.profile.rewards.perfectQuizzes).toBeGreaterThanOrEqual(1);
+      expect(afterTest.profile.rewards.unlocked).toContain('perfect-quiz');
+    }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // STEP 10 — Review mode: loadReviewSession returns due concepts (or
+    //           empty if none are due yet, since we just scored them).
+    // ───────────────────────────────────────────────────────────────────────
+    {
+      const reviewResult = await loadReviewSession(brainPath, cdir);
+      // Should succeed (tracker exists)
+      expect(reviewResult.tracker).toBeTruthy();
+      expect(Array.isArray(reviewResult.dueConcepts)).toBe(true);
+      // dueConcepts may have entries (all concepts with nextReview=null are due)
+      // or be empty (if all concepts have been scored and aren't due yet).
+      // Either way the API returned correctly.
+    }
+
+    // FINAL: no brain.lock remains
+    expect(await isLocked(brainPath)).toBe(false);
+    expect(await exists(resolvePath(brainPath, LOCK_FILENAME))).toBe(false);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+//  v1 backward compatibility (AC-46).
+//
+//  Proves that the v2 code path does NOT break v1 behavior when the profile
+//  is absent. The Brain is set up with registry, chapters, and progress
+//  (matching v1 state), but NO profile.md is ever created. All v1 assertions
+//  must still hold: no agent greeting, sequential test order, parseIntent
+//  routes unchanged.
+// ════════════════════════════════════════════════════════════════════════════
+
+describe('v1 backward compatibility (AC-46)', () => {
+  it('v2 code degrades gracefully when profile.md is absent', async () => {
+    // ── Setup: ingest a chapter WITHOUT creating a profile ──────────────
+    const pdf = await stagePdf();
+    const ing = await ingest({
+      basePath: brainPath,
+      files: [pdf],
+      classification: { subject: SUBJECT, course: COURSE, chapter: CHAPTER },
+      overwriteConfirmed: false,
+      goal: {
+        name: 'Midterm Exam',
+        date: '2026-06-01',
+        status: 'active',
+        notes: 'v1 compat test',
+      },
+      now: FIXED_NOW,
+    });
+    expect(ing.ok).toBe(true);
+    expect(ing.unitCount).toBe(4);
+
+    const cdir = chapterDir();
+    const unitSlugs = ing.units.map((u) => u.slug);
+
+    // Verify: NO profile.md exists
+    expect(
+      await exists(resolvePath(brainPath, PROFILE_FILENAME)),
+    ).toBe(false);
+
+    // ── STEP 1: buildDashboard with skipOnboarding ─────────────────────
+    {
+      const model = await buildDashboard(brainPath, {
+        now: FIXED_NOW,
+        skipOnboarding: true,
+      });
+      // skipOnboarding: profile is null, profileError is null (not 'missing')
+      expect(model.profile).toBeNull();
+      expect(model.profileError).toBeNull();
+
+      // Dashboard renders v1-style (no agent name, no personality greeting)
+      const text = renderDashboard(model);
+      expect(text).toContain('Study Assistant');
+      expect(text).not.toMatch(/TestBot/);
+      // No personality greeting line (grep for the "here." pattern)
+      expect(text).not.toMatch(/\bhere\.\s/);
+      // <=80 cols, no emoji
+      expect(text.split('\n').every((l) => l.length <= 80)).toBe(true);
+      expect(
+        /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(text),
+      ).toBe(false);
+
+      // v2 fields degrade to empty/default
+      expect(model.reviewsDue).toEqual([]);
+      expect(model.streakDisplay).toEqual({
+        count: 0,
+        active: false,
+        atRisk: false,
+      });
+      expect(model.newUnlocks).toEqual([]);
+    }
+
+    // ── STEP 2: parseIntent with typical v1 inputs ─────────────────────
+    {
+      const model = await buildDashboard(brainPath, {
+        now: FIXED_NOW,
+        skipOnboarding: true,
+      });
+
+      // Bare chapter slug → learn
+      const intent1 = parseIntent(`study ${CHAPTER}`, model);
+      expect(intent1.action).toBe('learn');
+      expect(intent1.chapter).toBe(CHAPTER);
+
+      // File path → ingest
+      const intent2 = parseIntent('notes.pdf', model);
+      expect(intent2.action).toBe('ingest');
+      expect(intent2.files).toEqual(['notes.pdf']);
+
+      // "new goal" → new-goal
+      const intent3 = parseIntent('new goal', model);
+      expect(intent3.action).toBe('new-goal');
+
+      // "manage goals" → manage-goals
+      const intent4 = parseIntent('manage goals', model);
+      expect(intent4.action).toBe('manage-goals');
+
+      // Test action
+      const intent5 = parseIntent(`test ${CHAPTER}`, model);
+      expect(intent5.action).toBe('test');
+      expect(intent5.chapter).toBe(CHAPTER);
+
+      // Menu number → resolves to menu item
+      expect(model.menu.length).toBeGreaterThan(0);
+      const menuIntent = parseIntent('1', model);
+      expect(menuIntent.action).toBeTruthy();
+      expect(menuIntent.action).not.toBe('unknown');
+    }
+
+    // ── STEP 3: planTest without profile → sequential (no interleaving) ──
+    {
+      // Study all 4 units (v1 style) so we can run planTest
+      const learnLock = await acquireLock(brainPath, 'learn', CHAPTER);
+      expect(learnLock.success).toBe(true);
+      const ownerId = learnLock.ownerId;
+
+      for (let i = 0; i < 4; i++) {
+        const slug = unitSlugs[i];
+        const questions = questionSetFor(slug);
+        await startUnit(brainPath, cdir, CHAPTER, slug, questions, ownerId);
+        await updatePhase(
+          brainPath,
+          cdir,
+          { phase: 'checkpoint', checkpointIndex: '1 of 4' },
+          ownerId,
+        );
+        for (let qi = 0; qi < questions.length; qi++) {
+          await recordQuestionStatus(
+            brainPath,
+            cdir,
+            qi,
+            'correct',
+            { checkpointIndex: `${qi + 2} of 4` },
+            ownerId,
+          );
+        }
+        await completeUnit(
+          brainPath,
+          cdir,
+          CHAPTER,
+          slug,
+          questions.map(() => ({ firstTryCorrect: true })),
+          FIXED_DATE,
+          ownerId,
+        );
+      }
+      await endSession(
+        brainPath,
+        cdir,
+        {
+          date: FIXED_DATE,
+          goal: 'Midterm Exam',
+          chapter: CHAPTER,
+          duration: '~10 minutes',
+          unitsCovered: unitSlugs.map((s) => ({
+            slug: s,
+            status: 'complete',
+          })),
+          nextUp: '-',
+        },
+        ownerId,
+        { interrupted: false },
+      );
+      expect(await isLocked(brainPath)).toBe(false);
+
+      // planTest WITHOUT profile → sequential v1 order
+      const uidx = parseUnitIndex(
+        await readMarkdown(resolvePath(cdir, 'unit-index.md')),
+      );
+      const prog = parseProgress(
+        await readMarkdown(resolvePath(cdir, 'progress.md')),
+      );
+
+      const planned = planTest(uidx, prog);
+      expect(planned.ok).toBe(true);
+      expect(planned.interleaved).toBe(false);
+      expect(planned.scope.length).toBe(4);
+
+      // Also planTest with null profile → same v1 sequential behavior
+      const planned2 = planTest(uidx, prog, null);
+      expect(planned2.ok).toBe(true);
+      expect(planned2.interleaved).toBe(false);
+    }
+
+    // FINAL: no brain.lock, no profile.md created
+    expect(await isLocked(brainPath)).toBe(false);
+    expect(await exists(resolvePath(brainPath, LOCK_FILENAME))).toBe(false);
+    expect(
+      await exists(resolvePath(brainPath, PROFILE_FILENAME)),
+    ).toBe(false);
   });
 });

@@ -44,7 +44,9 @@ abort that redirects to Learn). Do not crash; relay the message.
 import {
   planTest, scorePass, computeAdjustedScore,
   loadUnitForGeneration, runTest,
+  updateConceptsAfterTest, emitTestRewardEvents,
 } from '../../lib/test.js';
+import { loadProfile, getToneContext } from '../../lib/personality.js';
 ```
 
 `runTest` does the entire flow end-to-end (lock → plan → score → Pass 2 →
@@ -271,6 +273,67 @@ precondition, index-missing, index-corrupt, or a thrown write error). You do
 The pre-condition check and the plan are pure reads and may run before the
 lock; **every write is lock-protected**, and on any `{ ok:false }` abort no
 write occurred and any lock `runTest` took was released.
+
+## Personality wrapping (v2 — optional, profile-dependent)
+
+If the Hub passes a `profile` in the routing context (loaded via
+`loadProfile(basePath)`):
+
+### Interleaving
+
+Pass `profile` as the third argument to `planTest(unitIndexParsed,
+progressParsed, profile)`. If `interleaving` is in
+`profile.studyStyle.enabledTechniques`, the question ORDER across units is
+shuffled (per-unit minimums and total count are unchanged). The plan's
+`interleaved` flag will be `true`.
+
+### Tone zones (when profile exists)
+
+| Zone | Where | What to use |
+|---|---|---|
+| **Test intro** | Before first question | `getToneContext(profile, 'quizzing')` — use `coreReaction` + `socialGuidelines` + `rewardContext` |
+| **Per-question feedback** | After each answer | `educationalTone` ONLY — source fidelity, no flirting/jokes during corrections |
+| **Score delivery** | After all scoring | `getToneContext(profile, 'testResult')` — use `coreReaction` for the primary reaction |
+| **Test outro** | After rewards/unlocks | `socialGuidelines` + `rewardContext` allowed again |
+
+The rule: **`educationalTone` during questions/feedback** (never social),
+**`socialGuidelines` + `rewardContext` only in intro/outro**.
+
+### Post-test concept tracker updates
+
+After `runTest` completes successfully, call:
+
+```js
+await updateConceptsAfterTest(chapterPath, allAnswers, ownerId);
+```
+
+where `allAnswers` is the combined Pass 1 + Pass 2 answer records. This
+bulk-updates the spaced repetition intervals for tested concepts (1.0 for
+correct, 0.0 for incorrect). Best-effort — missing tracker or concepts are
+silently skipped.
+
+### Post-test reward events
+
+After concept tracker updates, call:
+
+```js
+const { newUnlocks } = await emitTestRewardEvents(
+  basePath, profile, chapter, date,
+  res.pass1Percent,
+  res.pass2Triggered ? pass2Percent : null,
+  ownerId
+);
+```
+
+This persists the quiz-result, detects milestones (e.g. `perfect-quiz` for
+pass1 === 100), and persists each validated unlock. If `newUnlocks` is
+non-empty, announce each in character at the test outro using the profile's
+milestone reaction (`getToneContext(profile, 'milestone')`).
+
+### If no profile
+
+All v1 behavior is unchanged. No tone wrapping, no interleaving, no concept
+tracker updates, no reward events. The test runs exactly as before.
 
 ## Invariants you must respect
 

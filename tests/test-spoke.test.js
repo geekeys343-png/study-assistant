@@ -60,6 +60,8 @@ import {
   computeAdjustedScore,
   loadUnitForGeneration,
   runTest,
+  updateConceptsAfterTest,
+  emitTestRewardEvents,
   __unitLoadStats,
 } from '../lib/test.js';
 import { ingest } from '../lib/ingest.js';
@@ -73,6 +75,8 @@ import {
 import { parseProgress, updateUnitStatus } from '../lib/progress.js';
 import { parseUnitIndex } from '../lib/unit-index.js';
 import { parseTestResults } from '../lib/test-results.js';
+import { saveProfile, loadProfile, DEFAULT_PROFILE, serializeProfile } from '../lib/personality.js';
+import { initConceptTracker, loadConceptTracker } from '../lib/techniques.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(__dirname, 'fixtures');
@@ -1045,5 +1049,333 @@ describe('skills/test/SKILL.md', () => {
     expect(skill).toMatch(/unit-index\.md/);
     expect(skill).toMatch(/Pass 2/);
     expect(skill).toMatch(/brain\.lock|acquireLock/);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 12. Interleaving integration (v2) — planTest with profile
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('interleaving integration (v2)', () => {
+  /**
+   * Build a profile with interleaving enabled/disabled for testing.
+   */
+  function buildProfile(interleavingEnabled) {
+    const techniques = interleavingEnabled
+      ? ['active-recall', 'spaced-repetition', 'interleaving']
+      : ['active-recall', 'spaced-repetition'];
+    return {
+      ...JSON.parse(JSON.stringify(DEFAULT_PROFILE)),
+      studyStyle: {
+        ...JSON.parse(JSON.stringify(DEFAULT_PROFILE.studyStyle)),
+        enabledTechniques: techniques,
+        disabledTechniques: interleavingEnabled ? [] : ['interleaving'],
+      },
+    };
+  }
+
+  it('planTest with interleaving enabled → interleaved flag true, total count preserved, per-unit ≥2', async () => {
+    await makeTestableChapter();
+    const { unitIndex, progress } = await loadPlanInputs();
+    const profile = buildProfile(true);
+
+    const plan = planTest(unitIndex, progress, profile);
+    expect(plan.ok).toBe(true);
+    expect(plan.interleaved).toBe(true);
+
+    // Total count preserved
+    const v1Plan = planTest(unitIndex, progress);
+    expect(plan.totalQuestions).toBe(v1Plan.totalQuestions);
+
+    // Per-unit ≥2 still holds
+    for (const u of plan.plan) {
+      expect(u.count).toBeGreaterThanOrEqual(2);
+    }
+
+    // All scope slugs present
+    const planSlugs = plan.plan.map((u) => u.slug).sort();
+    const v1Slugs = v1Plan.plan.map((u) => u.slug).sort();
+    expect(planSlugs).toEqual(v1Slugs);
+  });
+
+  it('planTest with interleaving enabled → order may differ from sequential v1 order', async () => {
+    // With 3+ units and interleaving, the order SHOULD be different from
+    // sequential. Since getInterleavingPlan uses Fisher-Yates shuffle we
+    // can't predict exact order, but we CAN check the result is valid.
+    // Run it several times to increase confidence that at least one differs.
+    await makeTestableChapter();
+    const { unitIndex, progress } = await loadPlanInputs();
+    const profile = buildProfile(true);
+
+    const v1Plan = planTest(unitIndex, progress);
+    const v1Order = v1Plan.plan.map((u) => u.slug);
+
+    // The interleaved plan is valid regardless of whether order actually
+    // differs in a single trial (randomness). We verify structural
+    // correctness: same set, same counts, interleaved flag true.
+    const plan = planTest(unitIndex, progress, profile);
+    expect(plan.ok).toBe(true);
+    expect(plan.interleaved).toBe(true);
+    const interleavedOrder = plan.plan.map((u) => u.slug);
+
+    // Same slugs present (sorted)
+    expect(interleavedOrder.sort()).toEqual(v1Order.sort());
+
+    // Each unit's count is the same as v1
+    const v1Counts = new Map(v1Plan.plan.map((u) => [u.slug, u.count]));
+    for (const u of plan.plan) {
+      expect(u.count).toBe(v1Counts.get(u.slug));
+    }
+  });
+
+  it('planTest without interleaving → interleaved flag false, v1 sequential order', async () => {
+    await makeTestableChapter();
+    const { unitIndex, progress } = await loadPlanInputs();
+    const profile = buildProfile(false);
+
+    const plan = planTest(unitIndex, progress, profile);
+    expect(plan.ok).toBe(true);
+    expect(plan.interleaved).toBe(false);
+
+    // Order is the same as v1 (no profile)
+    const v1Plan = planTest(unitIndex, progress);
+    expect(plan.plan.map((u) => u.slug)).toEqual(
+      v1Plan.plan.map((u) => u.slug),
+    );
+    expect(plan.totalQuestions).toBe(v1Plan.totalQuestions);
+  });
+
+  it('planTest with null profile → interleaved flag false, v1 behavior', async () => {
+    await makeTestableChapter();
+    const { unitIndex, progress } = await loadPlanInputs();
+
+    const plan = planTest(unitIndex, progress, null);
+    expect(plan.ok).toBe(true);
+    expect(plan.interleaved).toBe(false);
+
+    const v1Plan = planTest(unitIndex, progress);
+    expect(plan.plan.map((u) => u.slug)).toEqual(
+      v1Plan.plan.map((u) => u.slug),
+    );
+  });
+
+  it('planTest with profile but empty enabledTechniques → interleaved flag false', async () => {
+    await makeTestableChapter();
+    const { unitIndex, progress } = await loadPlanInputs();
+    const profile = buildProfile(false);
+    profile.studyStyle.enabledTechniques = ['active-recall'];
+
+    const plan = planTest(unitIndex, progress, profile);
+    expect(plan.ok).toBe(true);
+    expect(plan.interleaved).toBe(false);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 13. updateConceptsAfterTest (v2)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('updateConceptsAfterTest (v2)', () => {
+  /**
+   * Write a synthetic concept-tracker.md with known concepts so the
+   * updateConceptsAfterTest tests have entries to update. The sample.pdf
+   * units have empty keyTerms, so initConceptTracker would create 0 concepts.
+   */
+  async function writeSyntheticTracker() {
+    const content = [
+      '# Concept Tracker — ch01-introduction',
+      '',
+      `## ${SLUGS[0]}`,
+      '- market-definition — status: new',
+      '- target-audience — status: new',
+      '',
+      `## ${SLUGS[1]}`,
+      '- demand-curve — status: new',
+      '- equilibrium-price — status: new',
+      '',
+      `## ${SLUGS[2]}`,
+      '- buyer-behaviour — status: new',
+      '',
+    ].join('\n');
+    const trackerPath = resolvePath(chapterDir(), 'concept-tracker.md');
+    await writeMarkdownAtomic(trackerPath, content);
+  }
+
+  it('creates/updates concept tracker entries after test', async () => {
+    await makeTestableChapter();
+    await writeSyntheticTracker();
+
+    // Load the tracker to find actual concept keys
+    const tracker = await loadConceptTracker(chapterDir());
+    expect(tracker).not.toBeNull();
+    expect(tracker.concepts.length).toBeGreaterThan(0);
+
+    // Pick a real concept from the tracker for our test results
+    const firstConcept = tracker.concepts[0];
+
+    const testResults = [
+      { slug: firstConcept.unitSlug, correct: true, concept: firstConcept.concept },
+      { slug: firstConcept.unitSlug, correct: false, concept: firstConcept.concept },
+    ];
+
+    const result = await updateConceptsAfterTest(chapterDir(), testResults);
+    expect(result.updated).toBeGreaterThanOrEqual(1);
+
+    // Verify the concept was actually updated (has lastSeen set)
+    const updatedTracker = await loadConceptTracker(chapterDir());
+    const updatedConcept = updatedTracker.concepts.find(
+      (c) => c.concept === firstConcept.concept && c.unitSlug === firstConcept.unitSlug,
+    );
+    expect(updatedConcept).toBeDefined();
+    expect(updatedConcept.lastSeen).not.toBeNull();
+    expect(updatedConcept.scores.length).toBeGreaterThan(0);
+  });
+
+  it('skips answers with no concept tag', async () => {
+    await makeTestableChapter();
+    await writeSyntheticTracker();
+
+    const testResults = [
+      { slug: SLUGS[0], correct: true },  // no concept
+      { slug: SLUGS[1], correct: false },  // no concept
+    ];
+
+    const result = await updateConceptsAfterTest(chapterDir(), testResults);
+    expect(result.skipped).toBe(2);
+    expect(result.updated).toBe(0);
+  });
+
+  it('returns all skipped when no concept tracker exists', async () => {
+    await makeTestableChapter();
+    // Do NOT init concept tracker — no concept-tracker.md exists
+
+    const testResults = [
+      { slug: SLUGS[0], correct: true, concept: 'something' },
+    ];
+
+    const result = await updateConceptsAfterTest(chapterDir(), testResults);
+    expect(result.updated).toBe(0);
+    expect(result.skipped).toBe(1);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 14. emitTestRewardEvents (v2)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('emitTestRewardEvents (v2)', () => {
+  /**
+   * Write a fresh profile.md into the Brain so personality functions work.
+   */
+  async function writeTestProfile(overrides = {}) {
+    const profile = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PROFILE)),
+      created: '2026-05-17',
+      ...overrides,
+    };
+    const content = serializeProfile(profile);
+    const filePath = resolvePath(brainPath, 'profile.md');
+    await writeMarkdownAtomic(filePath, content);
+    return profile;
+  }
+
+  it('perfect quiz (pass1=100) triggers quiz-result mutation and returns milestone unlock info', async () => {
+    await makeTestableChapter();
+    const profile = await writeTestProfile({
+      rewards: {
+        ...JSON.parse(JSON.stringify(DEFAULT_PROFILE.rewards)),
+        totalSessions: 5,
+        perfectQuizzes: 0,
+        unlocked: [],
+      },
+    });
+
+    const { newUnlocks } = await emitTestRewardEvents(
+      brainPath,
+      profile,
+      CHAPTER,
+      '2026-05-17',
+      100,    // pass1Score — perfect
+      null,   // no pass2
+    );
+
+    // perfect-quiz milestone should be unlocked
+    expect(newUnlocks).toContain('perfect-quiz');
+
+    // Verify the profile was updated on disk
+    const reloaded = await loadProfile(brainPath);
+    expect(reloaded.ok).toBe(true);
+    expect(reloaded.profile.rewards.perfectQuizzes).toBeGreaterThanOrEqual(1);
+    expect(reloaded.profile.rewards.unlocked).toContain('perfect-quiz');
+  });
+
+  it('non-perfect quiz does not trigger perfect-quiz milestone', async () => {
+    await makeTestableChapter();
+    const profile = await writeTestProfile({
+      rewards: {
+        ...JSON.parse(JSON.stringify(DEFAULT_PROFILE.rewards)),
+        totalSessions: 5,
+        perfectQuizzes: 0,
+        unlocked: [],
+      },
+    });
+
+    const { newUnlocks } = await emitTestRewardEvents(
+      brainPath,
+      profile,
+      CHAPTER,
+      '2026-05-17',
+      85,    // not perfect
+      null,
+    );
+
+    expect(newUnlocks).not.toContain('perfect-quiz');
+  });
+
+  it('bombed test (pass1 < 50) records lastBombedTest in rewards', async () => {
+    await makeTestableChapter();
+    const profile = await writeTestProfile({
+      rewards: {
+        ...JSON.parse(JSON.stringify(DEFAULT_PROFILE.rewards)),
+        totalSessions: 5,
+        unlocked: [],
+      },
+    });
+
+    await emitTestRewardEvents(
+      brainPath,
+      profile,
+      CHAPTER,
+      '2026-05-17',
+      35,    // bombed
+      null,
+    );
+
+    const reloaded = await loadProfile(brainPath);
+    expect(reloaded.ok).toBe(true);
+    expect(reloaded.profile.rewards.lastBombedTest).not.toBeNull();
+    expect(reloaded.profile.rewards.lastBombedTest).toMatch(
+      new RegExp(`${CHAPTER}.*35%`),
+    );
+  });
+
+  it('returns empty newUnlocks when profile cannot be re-read', async () => {
+    await makeTestableChapter();
+    // Do NOT write a profile — loadProfile will return { ok: false }
+    const fakeProfile = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
+    fakeProfile.created = '2026-05-17';
+
+    // emitTestRewardEvents will fail to re-read profile (since none exists)
+    // but should not throw — returns empty unlocks gracefully
+    const { newUnlocks } = await emitTestRewardEvents(
+      brainPath,
+      fakeProfile,
+      CHAPTER,
+      '2026-05-17',
+      100,
+      null,
+    );
+
+    expect(newUnlocks).toEqual([]);
   });
 });

@@ -41,7 +41,12 @@ import {
   loadSession, selectNextUnit, resumeSession, discardActiveSession,
   startUnit, updatePhase, recordQuestionStatus, completeUnit,
   abandonUnit, endSession, checkSourceFidelity,
+  // v2 additions:
+  initConceptTrackerIfNeeded, recordConceptScore, computeSessionRewards,
+  loadReviewSession,
 } from '../../lib/learn.js';
+import { getToneContext } from '../../lib/personality.js';
+import { selectTechnique } from '../../lib/techniques.js';
 ```
 
 Every mutating call (`startUnit`, `updatePhase`, `recordQuestionStatus`,
@@ -51,6 +56,30 @@ thread that `ownerId` through every mutating call**, then let `endSession`
 release it. (If you call a mutator WITHOUT an `ownerId`, it acquires + releases
 its own lock for that single write — correct but not what you want for a
 multi-step session.)
+
+## Step 0 — Profile + Technique Setup (v2)
+
+If the Hub passed a `profile` in the routing context, load it into your session
+state for personality wrapping throughout the session. If `profile` is `null` or
+absent, ALL v2 personality/technique behavior is skipped and the session runs
+exactly as v1 (every personality/technique call is gated on profile existence).
+
+After acquiring the lock (Step 1) and calling `loadSession` (Step 2), initialize
+the concept tracker for this chapter:
+
+```js
+if (profile) {
+  await initConceptTrackerIfNeeded(basePath, chapterPath, lock.ownerId);
+}
+```
+
+This is a no-op if the tracker already exists; if not, it reads `unit-index.md`
+and creates `concept-tracker.md` with all key terms as initial concepts.
+
+If the Hub passed `mode: 'review'`, skip the normal teaching flow entirely and
+go to **Review Mode** (see below) after Step 0 and Step 1.
+
+Record the session start time (`Date.now()`) for Pomodoro break tracking.
 
 ## Step 1 — Acquire the Brain lock (ONCE, for the whole session)
 
@@ -184,6 +213,20 @@ Summarize the unit's key concepts in **2-4 paragraphs**. Hard constraints
 - Do **not** contradict the source, even if it seems wrong. If the source is
   genuinely ambiguous, **flag that to the user** — do not resolve it yourself.
 
+**Personality wrapping (v2):** If profile is loaded, call
+`getToneContext(profile, 'teaching')` and apply ONLY `educationalTone` to adjust
+word choice and enthusiasm. `socialGuidelines` are NEVER applied during
+EXPLAIN — source fidelity (AC-07) is absolute. Personality tone adjusts HOW you
+present (enthusiastic vs calm vs witty), NOT WHAT you present.
+
+**Technique hook (v2):** Before explaining, if profile exists, call
+`selectTechnique(profile, unitContext, conceptHistory)`:
+- If `'spaced-repetition'`: check for due concepts via `loadReviewSession` —
+  ask review questions on due concepts before explaining new material.
+- If `'feynman'`: after the EXPLAIN phase, add a "now explain it back to me in
+  your own words" phase. Evaluate their explanation for completeness.
+- If `null`: standard active-recall (v1 behavior).
+
 **Self-check before you present the explanation:**
 
 ```js
@@ -213,22 +256,36 @@ await updatePhase(basePath, chapterPath, { phase: 'checkpoint',
 - Every question must be answerable **from the unit content alone**.
 - Ask **one question at a time**; wait for the user's answer before the next.
 
+**Personality wrapping (v2):** Use `educationalTone` only for question framing.
+
 These are the same `questions` you passed to `startUnit` — ask them in order.
 
 ### Phase 3 — EVALUATE (per question)
 
 For each question, judge the user's answer against `question.answer`:
 
-- **Correct** → brief confirmation, move on. Record it:
+**Personality wrapping (v2):** Apply both `educationalTone` AND `coreReaction`
+from `getToneContext(profile, 'correct')` or `getToneContext(profile, 'wrong')`:
+
+- **Correct** → personality-wrapped confirmation (educationalTone + coreReaction
+  from 'correct' context), move on. Record it:
 
   ```js
   await recordQuestionStatus(basePath, chapterPath, idx, 'correct',
     { checkpointIndex: `${idx+2} of ${questions.length}`, attempts: 0 },
     lock.ownerId);
+  // v2: record concept score for spaced repetition
+  if (profile) {
+    await recordConceptScore(chapterPath, unitSlug, conceptKey, 1.0, lock.ownerId);
+  }
   ```
 
-- **Incorrect, first attempt** → give a **specific hint** (grounded in the
-  unit), allow **one retry**. Record the attempt:
+  **Technique hook (v2):** If `'elaborative-interrogation'` is active and the
+  answer was correct, follow up with "Why is that?" or "How does that work?"
+  Evaluate their deeper answer.
+
+- **Incorrect, first attempt** → personality-wrapped hint (educationalTone +
+  coreReaction from 'wrong' context), allow **one retry**. Record the attempt:
 
   ```js
   await recordQuestionStatus(basePath, chapterPath, idx, 'incorrect',
@@ -238,8 +295,23 @@ For each question, judge the user's answer against `question.answer`:
 - **Incorrect, second attempt** → give the **full explanation with the source
   reference**, then move on. Record it `incorrect` and advance the checkpoint
   index.
+
+  ```js
+  // v2: record concept score (incorrect = 0.0)
+  if (profile) {
+    await recordConceptScore(chapterPath, unitSlug, conceptKey, 0.0, lock.ownerId);
+  }
+  ```
+
 - **Correct on the retry** → record `correct` (it still counts as a retry for
   the wrap outcome — see Step 5).
+
+  ```js
+  // v2: record concept score (retry correct = 0.6)
+  if (profile) {
+    await recordConceptScore(chapterPath, unitSlug, conceptKey, 0.6, lock.ownerId);
+  }
+  ```
 
 Track, per question: attempted, correct on first try, correct on retry,
 incorrect. You will pass this to `completeUnit`.
@@ -247,6 +319,26 @@ incorrect. You will pass this to `completeUnit`.
 `recordQuestionStatus` / `updatePhase` rewrite `active-session.md` atomically
 on **every** transition, so an interruption at any point resumes precisely
 here.
+
+### Between-unit transitions (v2 personality)
+
+When transitioning between units (after a unit wrap, before starting the next),
+apply ALL personality fields: call `getToneContext(profile, 'milestone')` or
+an appropriate situation key and use `educationalTone`, `coreReaction`,
+`socialGuidelines`, AND `rewardContext` in your transition message.
+`socialGuidelines` are permitted here because this is NOT educational content.
+
+### Pomodoro break logic (v2)
+
+Track the session start time (set when Step 1 acquires the lock). After each
+unit completion, check elapsed time:
+
+- If elapsed >= `profile.studyStyle.breakInterval` minutes (default 25): give a
+  personality-wrapped break nudge using `getToneContext(profile, 'break')`.
+  Include `coreReaction` and `socialGuidelines` in the break message.
+- If elapsed >= `profile.studyStyle.sessionMax` minutes (default 90): give a
+  strong nudge to stop the session.
+- The user can say "keep going" to dismiss either nudge and continue.
 
 ### Phase 4 — UNIT WRAP
 
@@ -307,6 +399,26 @@ This deletes `active-session.md`; the unit's status is left as-is and a later
 `loadSession` resets the now-stale in-progress unit to `pending` (a clean
 "start this unit over"). Then continue (next unit) or end.
 
+## Review Mode (v2)
+
+Triggered when the Hub routes with `mode: 'review'`. This is a focused spaced
+repetition session, NOT a full teaching session — no new material, no unit
+progression.
+
+1. Acquire the lock (Step 1) and call `initConceptTrackerIfNeeded`.
+2. Call `loadReviewSession(basePath, chapterPath)` to get due concepts.
+3. If `result.ok === false` or no due concepts: tell the user there is nothing
+   to review right now. End session.
+4. For each due concept:
+   - Load the parent unit file (via the concept's `unitSlug`).
+   - Ask ONE targeted question about that concept (grounded in the unit content).
+   - Score via `recordConceptScore(chapterPath, unitSlug, concept, score)`:
+     correct (1.0) extends the review interval, incorrect (0.0) resets it.
+5. Personality-wrapped throughout: use `getToneContext(profile, 'quizzing')` for
+   question framing, `getToneContext(profile, 'correct'/'wrong')` for feedback.
+6. End with session-end using `getToneContext(profile, 'sessionEnd')` for the
+   farewell, then proceed to Step 6.
+
 ## Step 6 — End the session
 
 `endSession` writes the session log, resolves the active-session.md lifecycle,
@@ -336,6 +448,29 @@ const end = await endSession(
 - **Interrupted exit** (`interrupted: true`) — used ONLY for a mid-unit "stop
   for today". `active-session.md` is KEPT untouched for exact resume (AC-15).
 
+**v2 reward events:** After `endSession` writes the session log, if profile
+exists, call `computeSessionRewards`:
+
+```js
+if (profile) {
+  const rewards = await computeSessionRewards(basePath, profile, {
+    sessionDate: todayDate,
+    hour: new Date().getHours(),
+    chapterSlug: chapter,
+    unitsCovered,
+  });
+  // If newUnlocks: announce in character using socialGuidelines
+  if (rewards.newUnlocks.length > 0) {
+    const tone = getToneContext(profile, 'milestone');
+    // Use tone.coreReaction + tone.socialGuidelines to announce each unlock
+  }
+}
+```
+
+Use `getToneContext(profile, 'sessionEnd')` for the farewell message. Apply
+`educationalTone`, `coreReaction`, `socialGuidelines`, and `rewardContext` to
+the session-end summary.
+
 `end.sessionLogPath` is the written log. Then **report to the user**: units
 covered and their outcomes, overall performance, concepts flagged for review,
 and what's next (the next pending/needs-review unit, or a suggestion to take a
@@ -362,3 +497,16 @@ yourself after a successful `endSession`.
   flag ambiguity, never resolve it with outside knowledge.
 - `progress.md` is updated **immediately at each unit wrap** by `completeUnit`,
   never batched to session end.
+
+### v2 Personality Invariants
+
+- **Source fidelity (AC-07, Design Principle 8):** `educationalTone` ONLY during
+  EXPLAIN/CHECKPOINT/EVALUATE phases. `socialGuidelines` NEVER appear in
+  educational content — they are permitted ONLY in between-unit transitions,
+  break nudges, session-end farewells, and milestone announcements.
+- **Profile-null safety:** ALL v2 personality, technique, Pomodoro, and reward
+  behavior is gated on `profile !== null`. When profile is null, the session
+  runs exactly as v1 — no personality wrapping, no technique hooks, no break
+  nudges, no reward events. Every `getToneContext`, `selectTechnique`,
+  `recordConceptScore`, `computeSessionRewards`, and Pomodoro check MUST be
+  inside an `if (profile)` guard.

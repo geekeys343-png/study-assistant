@@ -63,6 +63,12 @@ import { parseGoals } from '../lib/goals.js';
 import { createActiveSession } from '../lib/active-session.js';
 import { createSessionLog } from '../lib/session-log.js';
 import { createTestResults } from '../lib/test-results.js';
+import {
+  saveProfile,
+  serializeProfile,
+  DEFAULT_PROFILE,
+  PROFILE_FILENAME,
+} from '../lib/personality.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(__dirname, 'fixtures');
@@ -936,5 +942,294 @@ describe('Hub integration boundaries', () => {
     const ch = model.chapters.find((c) => c.chapter === CHAPTER);
     // unit count comes from the real progress.md the real pipeline wrote
     expect(ch.totalUnits).toBe(res.unitCount);
+  });
+});
+
+// ─── v2 Personality integration ────────────────────────────────────────────
+
+/**
+ * Create a test profile in the Brain directory using saveProfile.
+ * Returns the saved profile object.
+ */
+async function createTestProfile(bp, overrides = {}) {
+  const profile = {
+    agentName: overrides.agentName || 'Aria',
+    userNickname: overrides.userNickname || 'Habiba',
+    traits: overrides.traits || ['encouraging'],
+    coreReactions: {
+      ...DEFAULT_PROFILE.coreReactions,
+      ...(overrides.coreReactions || {}),
+    },
+    studyStyle: {
+      ...DEFAULT_PROFILE.studyStyle,
+      enabledTechniques: [...DEFAULT_PROFILE.studyStyle.enabledTechniques],
+      disabledTechniques: [...DEFAULT_PROFILE.studyStyle.disabledTechniques],
+      ...(overrides.studyStyle || {}),
+    },
+    rewards: {
+      ...DEFAULT_PROFILE.rewards,
+      unlocked: [...(DEFAULT_PROFILE.rewards.unlocked || [])],
+      ...(overrides.rewards || {}),
+    },
+    created: overrides.created || '2026-05-01',
+  };
+  const res = await saveProfile(bp, profile);
+  expect(res.ok).toBe(true);
+  return profile;
+}
+
+describe('buildDashboard — corrupt profile.md (AC-34 Hub layer)', () => {
+  it('corrupt profile.md does NOT throw, model has profileError=parse-error', async () => {
+    await ingestPdf();
+    // Write a corrupt profile.md (no valid H1)
+    await writeMarkdownAtomic(
+      resolvePath(brainPath, PROFILE_FILENAME),
+      'this is garbage, not a profile\n',
+    );
+
+    let model;
+    await expect(
+      (async () => {
+        model = await buildDashboard(brainPath);
+      })(),
+    ).resolves.not.toThrow();
+
+    expect(model.profileError).toBe('parse-error');
+    expect(model.profile).toBeNull();
+    // Dashboard still works — chapters are present
+    expect(model.chapters.length).toBeGreaterThan(0);
+  });
+});
+
+describe('parseIntent — review action (AC-42)', () => {
+  let model;
+  beforeEach(async () => {
+    await ingestPdf();
+    model = await buildDashboard(brainPath);
+  });
+
+  it('"review" → action=review', () => {
+    const i = parseIntent('review', model);
+    expect(i.action).toBe('review');
+  });
+
+  it('"review concepts" → action=review', () => {
+    const i = parseIntent('review concepts', model);
+    expect(i.action).toBe('review');
+  });
+
+  it('"spaced repetition" → action=review', () => {
+    const i = parseIntent('spaced repetition', model);
+    expect(i.action).toBe('review');
+  });
+
+  it('"review ch01-introduction" still routes to learn (chapter takes priority)', () => {
+    // "review <chapter>" should still route to learn for that chapter, because
+    // (3a) only matches bare "review" / "review concepts" / "spaced repetition"
+    const i = parseIntent('review ch01-introduction', model);
+    expect(i.action).toBe('learn');
+    expect(i.chapter).toBe(CHAPTER);
+  });
+});
+
+describe('parseIntent — edit-profile action', () => {
+  let model;
+  beforeEach(async () => {
+    await ingestPdf();
+    model = await buildDashboard(brainPath);
+  });
+
+  it('"edit profile" → action=edit-profile', () => {
+    expect(parseIntent('edit profile', model).action).toBe('edit-profile');
+  });
+
+  it('"change settings" → action=edit-profile', () => {
+    expect(parseIntent('change settings', model).action).toBe('edit-profile');
+  });
+
+  it('"change personality" → action=edit-profile', () => {
+    expect(parseIntent('change personality', model).action).toBe('edit-profile');
+  });
+
+  it('"rename" → action=edit-profile', () => {
+    expect(parseIntent('rename', model).action).toBe('edit-profile');
+  });
+});
+
+describe('renderDashboard — profile greeting (AC-45)', () => {
+  it('dashboard with profile includes agent name in greeting, <=80 cols, no emoji', async () => {
+    await ingestPdf();
+    await createTestProfile(brainPath, {
+      agentName: 'Aria',
+      userNickname: 'Habiba',
+      traits: ['encouraging'],
+    });
+
+    const model = await buildDashboard(brainPath);
+    expect(model.profile).not.toBeNull();
+    expect(model.profile.agentName).toBe('Aria');
+
+    const out = renderDashboard(model);
+
+    // Agent name appears in the greeting line
+    expect(out).toContain('Aria here.');
+
+    // No emoji (same test as v1)
+    expect(out).not.toMatch(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+
+    // Every line <= 80 cols
+    for (const line of out.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+  });
+
+  it('dashboard with sarcastic profile uses sarcastic greeting', async () => {
+    await ingestPdf();
+    await createTestProfile(brainPath, {
+      agentName: 'Snark',
+      traits: ['sarcastic-funny'],
+    });
+    const model = await buildDashboard(brainPath);
+    const out = renderDashboard(model);
+    expect(out).toContain('Snark here.');
+  });
+});
+
+describe('buildDashboard — degraded tracker (AC-53 Hub layer)', () => {
+  it('active-goal chapter with degraded tracker → reviewsDue includes degraded:true', async () => {
+    await ingestPdf({
+      goal: { name: 'Midterm', date: '2026-06-01', status: 'active' },
+    });
+    await createTestProfile(brainPath);
+
+    // Write a concept-tracker.md with >50% skipped lines (degraded)
+    const trackerContent = [
+      '# Concept Tracker — ch01-introduction',
+      '',
+      '## 01-what-is-marketing',
+      // 1 valid concept line
+      '- marketing-mix — last: 2025-01-01T10:00 — next: 2025-01-01T10:00 — interval: 1 — ease: 2.5 — scores: 0.8 — status: reviewing',
+      // 3 garbage lines (skipped) → 3/4 = 75% skipped → degraded
+      'garbage line one',
+      'garbage line two',
+      'garbage line three',
+      '',
+    ].join('\n');
+    await writeMarkdownAtomic(
+      path.join(chapterDir(), 'concept-tracker.md'),
+      trackerContent,
+    );
+
+    const model = await buildDashboard(brainPath);
+    // The chapter should appear in reviewsDue with degraded=true
+    const rd = model.reviewsDue.find((r) => r.chapter === CHAPTER);
+    expect(rd).toBeDefined();
+    expect(rd.degraded).toBe(true);
+    expect(rd.count).toBeGreaterThan(0);
+
+    // renderDashboard surfaces the warning
+    const out = renderDashboard(model);
+    expect(out).toContain(`Some review data in ${CHAPTER} needs repair`);
+  });
+
+  it('healthy tracker with due concepts → degraded=false', async () => {
+    await ingestPdf({
+      goal: { name: 'Midterm', date: '2026-06-01', status: 'active' },
+    });
+    await createTestProfile(brainPath);
+
+    // Write a clean concept-tracker.md with a due concept (nextReview in the past)
+    const trackerContent = [
+      '# Concept Tracker — ch01-introduction',
+      '',
+      '## 01-what-is-marketing',
+      '- marketing-mix — last: 2025-01-01T10:00 — next: 2025-01-02T10:00 — interval: 1 — ease: 2.5 — scores: 0.8 — status: reviewing',
+      '- target-market — last: 2025-01-01T10:00 — next: 2025-01-03T10:00 — interval: 2 — ease: 2.5 — scores: 0.7 — status: learning',
+      '',
+    ].join('\n');
+    await writeMarkdownAtomic(
+      path.join(chapterDir(), 'concept-tracker.md'),
+      trackerContent,
+    );
+
+    const model = await buildDashboard(brainPath);
+    const rd = model.reviewsDue.find((r) => r.chapter === CHAPTER);
+    expect(rd).toBeDefined();
+    expect(rd.degraded).toBe(false);
+    expect(rd.count).toBe(2);
+
+    // renderDashboard shows review nudge but NOT degraded warning
+    const out = renderDashboard(model);
+    expect(out).toContain(`concepts due for review in ${CHAPTER}`);
+    expect(out).not.toContain('needs repair');
+  });
+});
+
+describe('buildDashboard — existing Brain + no profile (AC-63)', () => {
+  it('registry exists but no profile.md → profileError=missing (migration trigger)', async () => {
+    await ingestPdf(); // creates registry.md but no profile.md
+    const model = await buildDashboard(brainPath);
+    expect(model.profileError).toBe('missing');
+    expect(model.profile).toBeNull();
+    // Dashboard still works
+    expect(model.kind).not.toBe('welcome');
+    expect(model.chapters.length).toBeGreaterThan(0);
+  });
+});
+
+describe('buildDashboard — v1 compat: skipOnboarding (AC-46)', () => {
+  it('skipOnboarding=true and no profile → v1 dashboard renders correctly, no personality', async () => {
+    await ingestPdf();
+    // No profile.md exists — but skipOnboarding suppresses the error
+    const model = await buildDashboard(brainPath, { skipOnboarding: true });
+
+    // profileError should be null (suppressed), not 'missing'
+    expect(model.profileError).toBeNull();
+    expect(model.profile).toBeNull();
+
+    // Dashboard still works in v1 mode
+    expect(model.kind).not.toBe('welcome');
+    expect(model.chapters.length).toBeGreaterThan(0);
+
+    // Render produces v1-style output (no greeting, no streak, no review nudge)
+    const out = renderDashboard(model);
+    expect(out).toContain('Study Assistant');
+    expect(out).toContain(CHAPTER);
+    // No personality greeting (no "here." pattern)
+    expect(out).not.toMatch(/\w+ here\./);
+
+    // Still no emoji, <=80 cols
+    expect(out).not.toMatch(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+    for (const line of out.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+  });
+});
+
+describe('buildDashboard — streak display', () => {
+  it('active streak → streakDisplay has count/active/atRisk', async () => {
+    await ingestPdf();
+    const today = new Date().toISOString().split('T')[0];
+    await createTestProfile(brainPath, {
+      rewards: {
+        ...DEFAULT_PROFILE.rewards,
+        unlocked: [],
+        streakCount: 5,
+        lastSessionDate: today,
+        currentStreakStart: '2026-05-13',
+        longestStreak: 5,
+      },
+    });
+    const model = await buildDashboard(brainPath);
+    expect(model.streakDisplay.count).toBe(5);
+    expect(model.streakDisplay.active).toBe(true);
+    const out = renderDashboard(model);
+    expect(out).toContain('Day 5 streak');
+  });
+
+  it('no profile → streakDisplay defaults to zeroed', async () => {
+    await ingestPdf();
+    const model = await buildDashboard(brainPath, { skipOnboarding: true });
+    expect(model.streakDisplay).toEqual({ count: 0, active: false, atRisk: false });
   });
 });
