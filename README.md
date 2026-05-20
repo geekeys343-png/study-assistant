@@ -68,7 +68,7 @@ clear list: a few pieces left, two topics to firm up, one rehearsal to pass.
 
 ## Setting up on your laptop (Windows)
 
-You need three things installed. This takes about 5 minutes.
+You need four things installed. This takes about 5-10 minutes.
 
 ### Step 1 — Install Node.js (if you don't have it)
 
@@ -81,7 +81,27 @@ You need three things installed. This takes about 5 minutes.
    ```
    If you see a version number (like `v20.x.x`), you're good.
 
-### Step 2 — Install Claude Code
+### Step 2 — Install Python and Microsoft MarkItDown
+
+MarkItDown is what turns PDFs and PowerPoints into clean Markdown before the
+assistant breaks them into study units.
+
+1. Install **Python 3.10 or newer** from https://www.python.org/downloads/
+2. Open a new terminal and type:
+   ```
+   python --version
+   ```
+   If you see `Python 3.10` or higher, you're good.
+3. Install MarkItDown:
+   ```
+   pip install "markitdown[pdf,pptx]"
+   ```
+4. Verify it is available:
+   ```
+   markitdown --help
+   ```
+
+### Step 3 — Install Claude Code
 
 1. In the same terminal, type:
    ```
@@ -93,7 +113,7 @@ You need three things installed. This takes about 5 minutes.
    ```
    You should see a version number.
 
-### Step 3 — Set up the study assistant
+### Step 4 — Set up the study assistant
 
 1. Open a terminal and navigate to where you want your study folder:
    ```
@@ -184,6 +204,9 @@ You can change any of this anytime by saying "edit profile" during a study sessi
 
 ## What's under the hood
 
+- **Microsoft MarkItDown ingest** — PDFs and PowerPoints are converted to
+  Markdown first, with the older built-in converters kept as a fallback if
+  MarkItDown is not available
 - **Spaced repetition** — concepts you're forgetting come back at the right time
 - **Feynman technique** — sometimes it asks YOU to explain things
 - **Interleaving** — tests mix topics instead of going chapter by chapter

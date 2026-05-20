@@ -94,8 +94,10 @@ understanding them lets you explain failures accurately:
 1. Acquire `brain.lock` (advisory; released on every exit path).
 2. Pre-clean any leftover `.importing/` from a prior interrupted run.
 3. For **each file, one at a time**: validate type, validate the PDF
-   (encrypted / scanned / unreadable / page-count), convert, run the
-   extraction quality gate (rejects image-only/sparse sources), decompose.
+   (encrypted / scanned / unreadable / page-count), convert with Microsoft
+   MarkItDown first (falling back to the built-in PDF/PPTX parsers if
+   MarkItDown is unavailable), run the extraction quality gate (rejects
+   image-only/sparse sources), decompose.
 4. **Atomic rule:** if *any* file fails *any* step, the **entire** import is
    aborted — nothing is promoted, no `registry.md`, no `progress.md`, no
    `goals.md`; the `.importing/` staging dir is left for the next run to clean
@@ -157,6 +159,9 @@ Branch on `result.status`:
   - `encrypted-pdf` → decrypt the PDF, then retry.
   - `scanned-pdf` / `quality-gate-fail` → the source has no extractable text
     (image-only/scanned) — supply a text-based version.
+  - `conversion-failed` → make sure Microsoft MarkItDown is installed with
+    `pip install "markitdown[pdf,pptx]"`; if it is installed and the file still
+    fails, export or download a fresh PDF/PPTX copy and retry.
   - `too-many-pages` / `too-many-slides` / `too-many-units` → split the
     source into smaller chapters.
   - `too-many-files` → import ≤10 files at a time.

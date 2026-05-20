@@ -9,7 +9,7 @@ export default defineConfig({
     //
     // Several suites drive the REAL conversion pipeline (lib/file-converter.js
     // → `pdf-parse` / `officeparser`) against the real PDF/PPTX fixtures:
-    // file-converter (64), ingest (26), and — since Task 6 — hub (which drives
+    // file-converter (68), ingest (26), and — since Task 6 — hub (which drives
     // lib/ingest.js to get realistic Brain data). Those native parsers are
     // not robust to many *concurrent* invocations across vitest's default
     // multi-process pool: under that contention `officeparser` intermittently
@@ -19,9 +19,14 @@ export default defineConfig({
     //
     // This is a test-infrastructure concern (native-lib concurrency), not a
     // product defect: lib/* logic is unchanged and correct. A single fork
-    // makes `npm test` fully deterministic (verified: many consecutive clean
-    // 393/393 runs) at a small wall-clock cost (~2s suite).
+    // makes `npm test` fully deterministic at a small wall-clock cost.
     pool: 'forks',
+    env: {
+      // Keep baseline ingest/converter fixtures on the JS fallback path even
+      // when a developer already has the Python MarkItDown CLI installed.
+      // Dedicated injected-runner tests cover the MarkItDown-first behavior.
+      STUDY_ASSISTANT_DISABLE_MARKITDOWN: '1',
+    },
     poolOptions: {
       forks: { singleFork: true },
     },

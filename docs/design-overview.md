@@ -170,8 +170,8 @@ Brain/
 2. **Acquire lock:** Write `brain.lock` via advisory locking protocol (§3.4).
 3. **Stage (all writes go to `.importing/` directory):**
    a. **Convert** each file (one at a time, sequentially):
-      - PDF → Extract text, preserve structure (headings, lists, tables)
-      - PPTX → Extract slide text, speaker notes, embedded tables
+      - PDF → Convert with Microsoft MarkItDown first to preserve Markdown structure; fall back to the built-in PDF parser if needed
+      - PPTX → Convert with Microsoft MarkItDown first for slide Markdown; fall back to the built-in PPTX parser if needed
       - Run extraction quality gate after each file
       - **If any file fails extraction:** abort entire import. Report which file failed and why. Do NOT continue with remaining files — this prevents chapters with silently missing material. User may retry with the failed file removed (explicit confirmation required).
       - Output: Concatenated Markdown per source → `.importing/converted.md`

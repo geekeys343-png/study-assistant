@@ -59,7 +59,7 @@ study-assistant/
 │   └── fixtures/
 │       ├── sample.pdf          # Test PDF for ingest
 │       └── sample.pptx         # Test PPTX for ingest
-└── package.json                # Dependencies (pdf-parse, officeparser)
+└── package.json                # JS fallback deps (pdf-parse, officeparser)
 ```
 
 ---
@@ -73,8 +73,9 @@ study-assistant/
 **Steps:**
 1. Create directory structure as defined in §2
 2. Initialize `package.json` with dependencies:
-   - `pdf-parse` — PDF text extraction
-   - `officeparser` — unified PDF/PPTX/DOCX text + speaker-notes extraction (chosen in Task 1; replaces the earlier mammoth/officegen/pptx-parser notes)
+   - Microsoft MarkItDown — primary PDF/PPTX to Markdown conversion (`pip install "markitdown[pdf,pptx]"`)
+   - `pdf-parse` — PDF text extraction fallback
+   - `officeparser` — PPTX text + speaker-notes extraction fallback (chosen in Task 1; replaces the earlier mammoth/officegen/pptx-parser notes)
    - `vitest` — test runner
 3. Create empty SKILL.md templates for hub and all spokes
 4. Create template files for registry.md, progress.md, goals.md, active-session.md
@@ -166,8 +167,8 @@ study-assistant/
 **Goal:** Convert PDF and PPTX files to Markdown.
 
 **Functions:**
-- `convertPdf(filePath)` → `{ markdown, metadata: { pages, title } }`
-- `convertPptx(filePath)` → `{ markdown, metadata: { slides, title } }`
+- `convertPdf(filePath)` → MarkItDown first, then PDF fallback; returns `{ markdown, metadata: { pages, title } }`
+- `convertPptx(filePath)` → MarkItDown first, then PPTX fallback; returns `{ markdown, metadata: { slides, title } }`
 - `convertFile(filePath)` → dispatches to correct converter based on extension; rejects unsupported types
 - `validatePdf(filePath)` → checks: encrypted? scanned/image-only? page count within limit?
 - `validateExtraction(markdown, metadata)` → checks: > 100 words total? PPTX avg > 50 words/slide?
@@ -202,7 +203,7 @@ study-assistant/
 
 **Acceptance:** All converter tests pass. Maps to AC-01, AC-02, AC-20, AC-21.
 
-**Dependencies:** Task 1 (package.json with pdf-parse and PPTX library).
+**Dependencies:** Task 1 (package.json with pdf-parse and PPTX library fallback; local Python MarkItDown install for best conversion).
 
 ---
 
