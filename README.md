@@ -190,5 +190,6 @@ You can change any of this anytime by saying "edit profile" during a study sessi
 - **Pomodoro breaks** — it nudges you to take breaks at your chosen interval
 - **Streak tracking** — consecutive study days unlock new companion behaviors
 
-All of this runs silently. You don't need to configure or think about it — your
-companion just does it.
+These extras are available, but they are off by default so studying stays clear:
+first learn the material, then practice when you're ready. If you want the extra
+techniques later, say "edit profile" and turn on the ones you want.

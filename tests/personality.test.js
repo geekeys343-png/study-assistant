@@ -151,7 +151,14 @@ describe('default profile creation (AC-33)', () => {
     expect(DEFAULT_PROFILE.studyStyle.breakDuration).toBe(5);
     expect(DEFAULT_PROFILE.studyStyle.sessionMax).toBe(90);
     expect(DEFAULT_PROFILE.studyStyle.techniquesVisible).toBe(false);
-    expect(DEFAULT_PROFILE.studyStyle.enabledTechniques).toHaveLength(5);
+    expect(DEFAULT_PROFILE.studyStyle.enabledTechniques).toEqual(['active-recall']);
+    expect(DEFAULT_PROFILE.studyStyle.disabledTechniques).toEqual([
+      'spaced-repetition',
+      'pomodoro',
+      'feynman',
+      'interleaving',
+      'elaborative-interrogation',
+    ]);
     expect(DEFAULT_PROFILE.rewards.streakCount).toBe(0);
     expect(DEFAULT_PROFILE.rewards.totalSessions).toBe(0);
     expect(DEFAULT_PROFILE.rewards.perfectQuizzes).toBe(0);
@@ -266,6 +273,34 @@ describe('getToneContext (AC-35)', () => {
 // ─── AC-59: active-recall normalization on load ─────────────────────────────
 
 describe('active-recall normalization (AC-59)', () => {
+  it('old hidden all-on defaults load as active-recall-only', async () => {
+    const profile = validProfile({
+      studyStyle: {
+        ...validProfile().studyStyle,
+        techniquesVisible: false,
+        enabledTechniques: [
+          'active-recall',
+          'spaced-repetition',
+          'pomodoro',
+          'feynman',
+          'interleaving',
+          'elaborative-interrogation',
+        ],
+        disabledTechniques: [],
+      },
+    });
+    const { serializeProfile } = await import('../lib/personality.js');
+    const content = serializeProfile(profile);
+    const profilePath = path.join(brainPath, PROFILE_FILENAME);
+    await fsp.writeFile(profilePath, content, 'utf8');
+
+    const res = await loadProfile(brainPath);
+    expect(res.ok).toBe(true);
+    expect(res.profile.studyStyle.enabledTechniques).toEqual(['active-recall']);
+    expect(res.profile.studyStyle.disabledTechniques).toContain('feynman');
+    expect(res.profile.studyStyle.disabledTechniques).toContain('spaced-repetition');
+  });
+
   it('active-recall in disabled → moved to enabled on load', async () => {
     const profile = validProfile({
       studyStyle: {

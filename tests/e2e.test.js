@@ -1224,7 +1224,7 @@ describe('v2 — personality + techniques e2e flow', () => {
     }
 
     // ───────────────────────────────────────────────────────────────────────
-    // STEP 5 — Learn with techniques: selectTechnique returns a decision.
+    // STEP 5 — Learn with techniques: defaults are quiet, opt-in is explicit.
     // ───────────────────────────────────────────────────────────────────────
     {
       const loaded = await loadProfile(brainPath);
@@ -1235,21 +1235,37 @@ describe('v2 — personality + techniques e2e flow', () => {
       expect(lm.mode).toBe('fresh');
       expect(lm.nextUnit).toBe(unitSlugs[0]);
 
-      // selectTechnique with a new concept → should suggest feynman (or
-      // spaced-repetition if overdue)
+      // Default profile is active-recall-only: no special technique interrupts
+      // the teach-first flow.
       const decision = selectTechnique(
         loaded.profile,
         { isOverdue: false },
         { status: 'new', scores: [] },
       );
       expect(decision).toBeTruthy();
-      expect(decision.technique).toBe('feynman');
+      expect(decision.technique).toBeNull();
       expect(decision.action).toBeTruthy();
       expect(decision.reason).toBeTruthy();
 
-      // An overdue concept should trigger spaced-repetition
+      // The same engine still works when the student explicitly opts in.
+      const optInProfile = {
+        ...loaded.profile,
+        studyStyle: {
+          ...loaded.profile.studyStyle,
+          enabledTechniques: ['active-recall', 'spaced-repetition', 'feynman'],
+          disabledTechniques: [],
+        },
+      };
+      const optInDecision = selectTechnique(
+        optInProfile,
+        { isOverdue: false },
+        { status: 'new', scores: [] },
+      );
+      expect(optInDecision.technique).toBe('feynman');
+
+      // An overdue concept should trigger spaced-repetition after opt-in.
       const overdueDecision = selectTechnique(
-        loaded.profile,
+        optInProfile,
         { isOverdue: true },
         { status: 'reviewing', scores: [0.8] },
       );
@@ -1453,7 +1469,7 @@ describe('v2 — personality + techniques e2e flow', () => {
       );
     }
 
-    // Now planTest with profile (interleaving enabled by default)
+    // Now planTest with profile: default stays sequential; interleaving is opt-in.
     {
       const loaded = await loadProfile(brainPath);
       expect(loaded.ok).toBe(true);
@@ -1467,11 +1483,22 @@ describe('v2 — personality + techniques e2e flow', () => {
 
       const planned = planTest(uidx, prog, loaded.profile);
       expect(planned.ok).toBe(true);
-      // interleaving is enabled in the default profile → plan should be interleaved
-      expect(planned.interleaved).toBe(true);
+      expect(planned.interleaved).toBe(false);
       // All 4 units should be in scope
       expect(planned.scope.length).toBe(4);
       expect(planned.plan.every((p) => p.count >= 2)).toBe(true);
+
+      const optInProfile = {
+        ...loaded.profile,
+        studyStyle: {
+          ...loaded.profile.studyStyle,
+          enabledTechniques: ['active-recall', 'interleaving'],
+          disabledTechniques: [],
+        },
+      };
+      const plannedOptIn = planTest(uidx, prog, optInProfile);
+      expect(plannedOptIn.ok).toBe(true);
+      expect(plannedOptIn.interleaved).toBe(true);
 
       // For comparison: planTest without profile → v1 sequential
       const plannedV1 = planTest(uidx, prog);

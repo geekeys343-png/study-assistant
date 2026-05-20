@@ -115,7 +115,7 @@
   - Reward numbers: non-negative integers
   - Dates: ISO date or `(none)` for null
   - Unlocked: bullet list of milestone keys
-- **Missing-field defaults:** agentName="Study Buddy", userNickname="friend", traits=["encouraging"], breakInterval=25, breakDuration=5, sessionMax=90, techniquesVisible=false, enabledTechniques=[all five], streakCount=0, totalSessions=0, perfectQuizzes=0, longestStreak=0
+- **Missing-field defaults:** agentName="Study Buddy", userNickname="friend", traits=["encouraging"], breakInterval=25, breakDuration=5, sessionMax=90, techniquesVisible=false, enabledTechniques=["active-recall"] only, optional techniques disabled, streakCount=0, totalSessions=0, perfectQuizzes=0, longestStreak=0
 - **Parse-error handling:** `loadProfile` returns `{ ok: false, reason: 'parse-error', diagnostics }` if file is unparseable. Hub offers rebuild.
 - **Size limit:** 5KB enforced at write time. If exceeded, truncate Unlocked list to most recent 20 entries.
 - **File location:** `Brain/profile.md` (Brain root)
@@ -396,7 +396,7 @@ OUTPUT:
 | 2. Nickname | "{name} — I like it. What should I call you?" | Free text | Same as name. Max 3 retries → default "friend". |
 | 3. Traits | "{nickname}, what kind of energy do you want from me? Pick 2 or 3:" | Selection from §5.1.1 | 1-3 from valid set. 0 selected → default ["encouraging"]. |
 | 4. Study prefs | "Quick study setup:" (break interval, break reminders, session max) | Selection from offered values | 15/25/45 min, yes/no, 60/90/120 min. Invalid → re-prompt. |
-| 5. Techniques | "Want all study tricks on, or pick and choose?" | "All on" or selection | All on = default. Pick → show §5.1.2 menu. |
+| 5. Techniques | "I'll keep study simple: teach first, then practice. Want any extra study techniques later?" | Default off, or explicit selection | Optional techniques stay off unless the user chooses them. |
 | 6. Save | (internal) | — | `saveProfile(basePath, data)`. If fails: retry once → fall back to v1. |
 | 7. Reintro | Agent speaks IN CHARACTER for first time using chosen traits. | — | Ends with "drop your files" invitation. |
 
@@ -500,8 +500,8 @@ OUTPUT:
 
 **Technique integration:**
 1. **Session start:** If `concept-tracker.md` doesn't exist for this chapter, call `initConceptTracker(chapterPath, unitIndexData, ownerId)` to create it.
-2. **Before each unit:** Call `selectTechnique(profile, unitContext, conceptHistory)`.
-   - If `spaced-repetition`: due concepts exist → start with review questions for overdue concepts before new material
+2. **Before each unit:** Only call `selectTechnique(profile, unitContext, conceptHistory)` when the profile explicitly enables optional techniques beyond `active-recall`.
+   - If `spaced-repetition`: due concepts exist → use only in explicit Review Mode or after the student opted into review behavior; never ask review questions before the normal EXPLAIN phase
    - If `feynman`: after EXPLAIN phase, add FEYNMAN phase — ask user to explain the concept back. Evaluate their explanation against unit content. Score 0-1.
    - If `elaborative-interrogation`: after a correct checkpoint answer, follow up with "why?" Evaluate the "why" answer. Score 0-1.
    - If `null`: proceed with standard active-recall (checkpoints, already built into v1)
