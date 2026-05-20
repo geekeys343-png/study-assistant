@@ -72,6 +72,28 @@ function makeH2Doc(sections) {
 // ─── convertPdf ──────────────────────────────────────────────────────────────
 
 describe('convertPdf', () => {
+  it('uses MarkItDown markdown when a MarkItDown runner is available', async () => {
+    const markitdownMarkdown = `# MarkItDown PDF\n\n## MarkItDown Heading\n\n${words(140, 'mdpdf')}\n`;
+    const result = await convertPdf(SAMPLE_PDF, {
+      markitdownRunner: async () => markitdownMarkdown,
+    });
+
+    expect(result.markdown).toContain('## MarkItDown Heading');
+    expect(result.markdown).not.toContain('What Is a Market?');
+    expect(result.metadata.title).toBe('MarkItDown PDF');
+  });
+
+  it('falls back to pdf-parse if MarkItDown conversion fails', async () => {
+    const result = await convertPdf(SAMPLE_PDF, {
+      markitdownRunner: async () => {
+        throw new Error('markitdown is not installed');
+      },
+    });
+
+    expect(result.markdown).toMatch(/What Is a Market\?/);
+    expect(result.metadata.pages).toBeGreaterThan(0);
+  });
+
   it('returns { markdown, metadata } with pages and title', async () => {
     const result = await convertPdf(SAMPLE_PDF);
     expect(result).toHaveProperty('markdown');
@@ -117,6 +139,29 @@ describe('convertPdf', () => {
 // ─── convertPptx ─────────────────────────────────────────────────────────────
 
 describe('convertPptx', () => {
+  it('uses MarkItDown markdown when a MarkItDown runner is available', async () => {
+    const markitdownMarkdown = `# MarkItDown Deck\n\n## MarkItDown Slide\n\n${words(140, 'mdpptx')}\n`;
+    const result = await convertPptx(SAMPLE_PPTX, {
+      markitdownRunner: async () => markitdownMarkdown,
+    });
+
+    expect(result.markdown).toContain('## MarkItDown Slide');
+    expect(result.markdown).not.toContain('What Is a Market?');
+    expect(result.metadata.title).toBe('MarkItDown Deck');
+    expect(result.metadata.slides).toBe(1);
+  });
+
+  it('falls back to officeparser if MarkItDown conversion fails', async () => {
+    const result = await convertPptx(SAMPLE_PPTX, {
+      markitdownRunner: async () => {
+        throw new Error('markitdown is not installed');
+      },
+    });
+
+    expect(result.markdown).toMatch(/What Is a Market\?/);
+    expect(result.metadata.slides).toBe(5);
+  });
+
   it('returns { markdown, metadata } with slides and title', async () => {
     const result = await convertPptx(SAMPLE_PPTX);
     expect(result).toHaveProperty('markdown');
