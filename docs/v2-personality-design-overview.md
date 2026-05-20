@@ -389,7 +389,7 @@ Brain/
 - H2 sections: Agent, User, Personality, Study Style, Rewards (all required)
 - H3 subsections: Core Reactions, Enabled Techniques, Disabled Techniques, Unlocked
 - **Schema version:** Implied by section presence. If a required section is missing, parser fills defaults (see below).
-- **Missing-field defaults:** agentName="Study Buddy", userNickname="friend", traits=["encouraging"], breakInterval=25, breakDuration=5, sessionMax=90, techniquesVisible=false, enabledTechniques=[all five], streakCount=0, totalSessions=0
+- **Missing-field defaults:** agentName="Study Buddy", userNickname="friend", traits=["encouraging"], breakInterval=25, breakDuration=5, sessionMax=90, techniquesVisible=false, enabledTechniques=["active-recall"] only, optional techniques disabled, streakCount=0, totalSessions=0
 - **Parse-error handling:** If profile.md exists but is unparseable (malformed Markdown), `loadProfile` returns `{ ok: false, reason: 'parse-error', diagnostics: '...' }`. Hub detects this and offers: "Your profile seems corrupted. Want me to reset it to defaults?" On confirm, overwrite with defaults. On decline, proceed with v1 behavior (no personality).
 - **Size limit:** 5KB enforced at write time. If exceeded, truncate unlocked list to most recent 20 entries.
 
@@ -457,7 +457,7 @@ Step 4 — Study Preferences
 Step 5 — Technique Opt-In
   "I use some science-backed tricks to help stuff stick.
    Want them all on, or pick and choose?"
-  - All on (default)
+  - Simple flow (default): teach first, then practice
   - Let me pick → show technique menu (§5.1.2)
 
 Step 6 — Save Profile
@@ -570,10 +570,10 @@ Step 8 — Continue to Normal Welcome
 1. **Personality in all speech:** Every teaching explanation, checkpoint response, and session message goes through personality context. The SKILL.md receives `getToneContext(profile, situationKey)` and shapes its conversational output accordingly.
 
 2. **Technique integration points:**
-   - Before starting a unit: `selectTechnique(profile, unitContext, conceptHistory)` decides if a technique applies
+   - Before starting a unit: `selectTechnique(profile, unitContext, conceptHistory)` decides if a technique applies only when optional techniques are explicitly enabled
    - If technique is `feynman`: after explaining, ask user to explain back. Evaluate their explanation against unit content.
    - If technique is `elaborative-interrogation`: after a correct checkpoint answer, follow up with "why?"
-   - If technique is `spaced-repetition` and concepts are due: start session with review of due concepts before new material
+   - If technique is `spaced-repetition` and concepts are due: use explicit Review Mode or an opted-in review step; normal Learn still explains first
 
 3. **Concept tracking:**
    - After each checkpoint: `updateConceptScore(chapterPath, unitSlug, concept, score)` records performance

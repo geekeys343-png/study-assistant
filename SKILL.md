@@ -59,13 +59,18 @@ import { saveProfile, DEFAULT_PROFILE, VALID_TRAITS, VALID_TECHNIQUES,
    (`dramatic-extra`), Chill & Calm (`chill-calm`).
 4. **Study preferences**: break interval (15/25/45 min), session max (60/90/120
    min).
-5. **Technique opt-in**: "All on" or pick from `VALID_TECHNIQUES`.
+5. **Technique opt-in**: keep study techniques off by default for clarity.
+   Tell the user: *"I'll keep the study flow simple: teach first, then
+   practice questions. Extra techniques like Smart Review, Feynman, and
+   interleaving are available later if you want them."* Only add optional
+   techniques to `enabledTechniques` if the user explicitly asks for them.
 6. Build the profile object and call `saveProfile(basePath, profile)`.
 7. Reintroduce in character using `getToneContext(profile, 'greeting')`.
 8. Continue to the normal dashboard flow (Step 1).
 
 **Skip shortcut**: if the user says *"just let me study"* or *"skip"*, call
-`saveProfile(basePath, DEFAULT_PROFILE)`, confirm defaults were applied, and
+`saveProfile(basePath, DEFAULT_PROFILE)`, confirm defaults were applied, tell
+them the extra study techniques are off for now and can be enabled later, and
 proceed.
 
 ## Step 1 — Build and show the dashboard
@@ -237,7 +242,9 @@ When `parseIntent` returns `action === 'edit-profile'`:
    preferences, enabled/disabled techniques.
 3. Ask which field(s) to change. Accept changes one at a time. Validate each
    (same rules as onboarding: name 1-30 chars, traits from `VALID_TRAITS`,
-   techniques from `VALID_TECHNIQUES`).
+   techniques from `VALID_TECHNIQUES`). For techniques, explain that the
+   default is the simple teach-first flow; optional techniques should be added
+   only when the user chooses them.
 4. Merge changes into the existing profile object.
 5. Save via `saveProfile(basePath, updatedProfile)`.
 6. Confirm the change and show the updated greeting via

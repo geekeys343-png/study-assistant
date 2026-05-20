@@ -835,9 +835,48 @@ describe('getReviewDue', () => {
 describe('selectTechnique', () => {
   const baseProfile = {
     studyStyle: {
+      enabledTechniques: [
+        'active-recall',
+        'spaced-repetition',
+        'feynman',
+        'elaborative-interrogation',
+      ],
       disabledTechniques: [],
     },
   };
+
+  it('default-style active-recall-only profile returns no special technique', () => {
+    const profile = {
+      studyStyle: {
+        enabledTechniques: ['active-recall'],
+        disabledTechniques: [
+          'spaced-repetition',
+          'feynman',
+          'elaborative-interrogation',
+        ],
+      },
+    };
+
+    const overdue = selectTechnique(
+      profile,
+      { isOverdue: true },
+      { status: 'reviewing', scores: [0.8] },
+    );
+    const fresh = selectTechnique(
+      profile,
+      { isOverdue: false },
+      { status: 'new', scores: [] },
+    );
+    const correct = selectTechnique(
+      profile,
+      { isOverdue: false },
+      { status: 'reviewing', scores: [0.8] },
+    );
+
+    expect(overdue.technique).toBeNull();
+    expect(fresh.technique).toBeNull();
+    expect(correct.technique).toBeNull();
+  });
 
   it('all enabled + concept overdue → returns spaced-repetition (AC-39)', () => {
     const result = selectTechnique(

@@ -64,20 +64,33 @@ state for personality wrapping throughout the session. If `profile` is `null` or
 absent, ALL v2 personality/technique behavior is skipped and the session runs
 exactly as v1 (every personality/technique call is gated on profile existence).
 
+Optional study techniques are **off by default**. In a normal Learn session,
+the core flow is simple: teach first, then ask whether the student is ready for
+practice questions. Treat `active-recall` as the core checkpoint flow, not as an
+extra technique. Only run optional technique behavior when the profile explicitly
+enables at least one technique besides `active-recall`.
+
 After acquiring the lock (Step 1) and calling `loadSession` (Step 2), initialize
-the concept tracker for this chapter:
+the concept tracker only when optional techniques are enabled, or when the Hub
+explicitly routed to `mode: 'review'`:
 
 ```js
-if (profile) {
+const optionalTechniquesEnabled = profile
+  ? (profile.studyStyle.enabledTechniques || []).some(t => t !== 'active-recall')
+  : false;
+
+if (profile && (optionalTechniquesEnabled || mode === 'review')) {
   await initConceptTrackerIfNeeded(basePath, chapterPath, lock.ownerId);
 }
 ```
 
 This is a no-op if the tracker already exists; if not, it reads `unit-index.md`
-and creates `concept-tracker.md` with all key terms as initial concepts.
+and creates `concept-tracker.md` with all key terms as initial concepts. If no
+optional techniques are enabled, skip this setup and keep the session focused.
 
 If the Hub passed `mode: 'review'`, skip the normal teaching flow entirely and
-go to **Review Mode** (see below) after Step 0 and Step 1.
+go to **Review Mode** (see below) after Step 0 and Step 1. Review Mode is an
+explicit user choice, so it may ask review questions.
 
 Record the session start time (`Date.now()`) for Pomodoro break tracking.
 
@@ -171,8 +184,10 @@ const r = await resumeSession(basePath, chapterPath);
 
 ## Step 3 — Enter the unit (create active-session.md)
 
-Generate the checkpoint question set NOW (see Step 4 for the rules) — you need
-it before entering the unit so it can be persisted for deterministic resume.
+Generate the checkpoint question set privately NOW (see Step 4 for the rules) —
+you need it before entering the unit so it can be persisted for deterministic
+resume. Do not show, preview, or ask any of these questions until after the
+EXPLAIN phase and after the student agrees they are ready to practice.
 Then:
 
 ```js
@@ -219,13 +234,11 @@ word choice and enthusiasm. `socialGuidelines` are NEVER applied during
 EXPLAIN — source fidelity (AC-07) is absolute. Personality tone adjusts HOW you
 present (enthusiastic vs calm vs witty), NOT WHAT you present.
 
-**Technique hook (v2):** Before explaining, if profile exists, call
-`selectTechnique(profile, unitContext, conceptHistory)`:
-- If `'spaced-repetition'`: check for due concepts via `loadReviewSession` —
-  ask review questions on due concepts before explaining new material.
-- If `'feynman'`: after the EXPLAIN phase, add a "now explain it back to me in
-  your own words" phase. Evaluate their explanation for completeness.
-- If `null`: standard active-recall (v1 behavior).
+**Technique hook (v2):** In normal Learn, do not call `selectTechnique` and do
+not add review/Feynman/elaboration questions unless `optionalTechniquesEnabled`
+is true. Even when optional techniques are enabled, do not ask technique
+questions before the EXPLAIN phase. The student should always understand what
+they are doing right now: first study the material, then practice.
 
 **Self-check before you present the explanation:**
 
@@ -241,8 +254,13 @@ demonstrably grounded. This helper is a lexical tripwire, not a proof: **the
 binding rule is the constraint above — never introduce non-source concepts,
 regardless of what the helper says.**
 
-Then record the transition (still phase=explain after creation; move to
-checkpoint when you start asking):
+After the explanation, ask a simple readiness question such as:
+
+> "Want a few practice questions now, or would you like me to explain any part
+> again first?"
+
+Only when the student chooses practice, record the transition (still
+phase=explain after creation; move to checkpoint when you start asking):
 
 ```js
 await updatePhase(basePath, chapterPath, { phase: 'checkpoint',
@@ -255,6 +273,8 @@ await updatePhase(basePath, chapterPath, { phase: 'checkpoint',
   one TF + one SA).
 - Every question must be answerable **from the unit content alone**.
 - Ask **one question at a time**; wait for the user's answer before the next.
+- This phase starts only after the EXPLAIN phase and after the student chose to
+  practice.
 
 **Personality wrapping (v2):** Use `educationalTone` only for question framing.
 
@@ -328,7 +348,10 @@ an appropriate situation key and use `educationalTone`, `coreReaction`,
 `socialGuidelines`, AND `rewardContext` in your transition message.
 `socialGuidelines` are permitted here because this is NOT educational content.
 
-### Pomodoro break logic (v2)
+### Pomodoro break logic (v2, opt-in)
+
+Only run this when `profile.studyStyle.enabledTechniques` includes `pomodoro`.
+Default profiles do not enable it.
 
 Track the session start time (set when Step 1 acquires the lock). After each
 unit completion, check elapsed time:
@@ -509,4 +532,10 @@ yourself after a successful `endSession`.
   runs exactly as v1 — no personality wrapping, no technique hooks, no break
   nudges, no reward events. Every `getToneContext`, `selectTechnique`,
   `recordConceptScore`, `computeSessionRewards`, and Pomodoro check MUST be
-  inside an `if (profile)` guard.
+  inside an `if (profile)` guard. Pomodoro checks also require `pomodoro` in
+  `profile.studyStyle.enabledTechniques`.
+- **Technique opt-in:** Optional technique behavior is gated on
+  `optionalTechniquesEnabled`. A default profile with only `active-recall`
+  enabled uses the simple teach-first flow. Do not ask review, Feynman, or
+  elaboration questions unless the student explicitly enabled those techniques
+  or chose Review Mode.
